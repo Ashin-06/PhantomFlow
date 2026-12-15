@@ -35,6 +35,7 @@ def process(monkeypatch):
     """process(flow, ...) runs the flows and returns the alerts saved."""
     monkeypatch.setattr(orchestrator, "_redis", None)
     monkeypatch.setattr(orchestrator, "siem", MagicMock())
+    monkeypatch.setattr(orchestrator.baseline, "is_anomalous", lambda *a: False)
     db, cache = MagicMock(pool=None), Cache()
     db.save_flow, db.save_alert = AsyncMock(), AsyncMock(return_value=str(uuid.uuid4()))
     suppression = MagicMock()
