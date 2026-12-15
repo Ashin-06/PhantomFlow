@@ -1,5 +1,6 @@
 # docker/docker-compose.prod.yml
-# This is what production looks like — not the dev single-node setup
+# A sketch of a replicated setup. It does NOT start as it is: ZooKeeper, config files and
+# secrets are missing, and some variable names differ from those the code reads.
 
 version: "3.9"
 

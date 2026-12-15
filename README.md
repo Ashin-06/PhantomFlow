@@ -9,101 +9,52 @@ A research prototype that aims to detect C2 beaconing, DNS tunnelling and data e
 
 ```mermaid
 flowchart TD
-    A["Network Interface (Zeek / Suricata / eBPF XDP)"] --> B["Kafka Cluster (3-Broker HA)"]
-    B --> C["Async Pipeline Workers"]
-    C --> D["Metadata Feature Extraction (Timing, TLS, DNS, Byte Ratios)"]
-    D --> E1["LSTM Beacon Detector (IAT Sequences)"]
-    D --> E2["XGBoost DNS Classifier (Entropy & Bigrams)"]
-    D --> E3["IsolationForest Exfil Detector (Upload Ratio)"]
-    E1 & E2 & E3 --> F["Stacking Meta-Learner + SHAP Explainability + MITRE ATT&CK"]
-    F --> G["Suppression Engine & PostgreSQL + Redis"]
-    G --> H["FastAPI + Analyst Dashboard (Human-in-the-Loop Response)"]
+    A["Packets or a capture file"] --> B["Capture: one record per flow (Scapy)"]
+    B --> C["Kafka"]
+    C --> D["Pipeline: timing, TLS, DNS and byte features"]
+    D --> E1["Models: LSTM, XGBoost (DNS), Isolation Forest, two-stage C2 filter, meta-learner"]
+    D --> E2["Rules: scans, beacon timing, TLS fingerprints, brute force, ..."]
+    E1 & E2 --> F["Suppression rules"]
+    F --> G["PostgreSQL + Redis, SIEM (CEF)"]
+    G --> H["API and analyst dashboard, blocking only after approval"]
 ```
 
-```
-Network Interface (Zeek/Suricata)
-        ↓
-  Kafka (3-broker HA cluster)
-        ↓
-  Pipeline Workers (async, N replicas)
-        ↓
-  Feature Extraction                    ← timing, TLS, DNS, byte features
-        ↓
-  ML Ensemble Inference
-  ├── LSTM Beacon Detector              ← IAT sequences → C2 periodicity
-  ├── XGBoost DNS Classifier            ← entropy, bigrams → DNS tunneling
-  └── IsolationForest Exfil Detector    ← bytes ratio → data exfiltration
-        ↓
-  Meta-Learner (Logistic Regression)
-  + SHAP Explainability
-  + MITRE ATT&CK Mapping
-        ↓
-  Suppression Engine → PostgreSQL → SIEM
-        ↓
-  FastAPI + Analyst Dashboard
-  + Active Response (Human-in-the-Loop)
-```
+What each part does, and which files are not connected yet: [docs/architecture.md](docs/architecture.md).
 
 ---
 
 ## Quick Start
 
-### Prerequisites
-- Python 3.11+
-- Docker & Docker Compose
-- 8GB+ RAM recommended
+Needs Python 3.11 or 3.12, Docker with Compose and about 8 GB of RAM. [docs/setup.md](docs/setup.md) explains each step, sign-in and settings.
 
-### 1. Clone and install
 ```bash
 git clone https://github.com/Ashin-06/PhantomFlow.git
 cd PhantomFlow
-
-cp .env.example .env
-# Edit .env with your credentials
-
 pip install -r requirements.txt
+cp .env.example .env
+# In .env: set the passwords and JWT_SECRET. For a local trial also ENV=dev and ALLOW_DEV_LOGIN=true
+
+docker compose --env-file .env -f docker/docker-compose.yml up -d   # Kafka, Redis, PostgreSQL, Prometheus, Grafana
+python -m pipeline.orchestrator                                     # terminal 1
+uvicorn api.main:app --host 127.0.0.1 --port 8000                   # terminal 2
 ```
 
-### 2. Start infrastructure
+When the pipeline logs `Kafka consumer connected`, send it a synthetic capture:
+
 ```bash
-docker compose --env-file .env -f docker/docker-compose.yml up -d
-# Starts: Kafka, Redis, PostgreSQL
-# This Compose file exposes PostgreSQL on port 5433; .env.example already matches it.
+python -m lab.sample_pcap sample.pcap
+python -m capture.pcap_fallback --pcap sample.pcap
 ```
 
-### 3. Initialize the database
-The Compose Postgres creates the tables from `pipeline/schema.sql` the first time it starts. For a database that already existed, load the schema yourself:
-```bash
-psql -h localhost -p 5433 -U phantom -d phantomflow -f pipeline/schema.sql
-```
+Open <http://127.0.0.1:8000/dashboard/index.html> and sign in with any name and the password `dev`. The beacon, DNS tunnel, upload and port scan in the capture raise alerts. So does most of its ordinary browsing: false positives of the C2 model.
 
-### 4. Train the models (streaming — no full download needed)
+Trained models are included. To train them again (optional, downloads data):
+
 ```bash
-# Quick test (100K rows per dataset, ~15 mins)
 python -m train.run_online --max_rows 100000
-
-# Full training (~3-4 hours, ~500MB RAM peak)
-python -m train.run_online
-
-# Track training progress
-mlflow ui   # → http://localhost:5000
 ```
 
-### 5. Start the pipeline
-```bash
-# Start the async detection pipeline
-python -m pipeline.orchestrator
-
-# Start the API
-uvicorn api.main:app --host 0.0.0.0 --port 8000
-
-# Dashboard → http://localhost:8000/dashboard
-```
-
-### 6. Production deployment
-```bash
-docker compose -f docker/docker-compose.prod.yml up -d
-```
+`docker/docker-compose.prod.yml` is a sketch of a replicated deployment and does not start as it is.
 
 ---
 
@@ -125,9 +76,12 @@ Training uses online streaming — data is fetched and processed chunk-by-chunk 
 
 | Threat | Technique | MITRE TTP |
 |--------|-----------|-----------|
-| C2 Beaconing | LSTM on IAT sequences, JA3 fingerprinting | T1071.001, T1573 |
+| C2 Beaconing | Interval regularity, LSTM on IAT sequences, JA3 fingerprints | T1071.001, T1573 |
 | DNS Tunneling | Shannon entropy, bigram analysis | T1048.003, T1071.004 |
 | Data Exfiltration | Upload ratio anomaly, IsolationForest | T1041, T1048 |
+| Port scan, brute force, lateral movement, ransomware | Rules on connection rates and ports | T1046, T1110, T1021, T1486 |
+
+These are the methods used, not measured results: see the next section.
 
 ---
 
@@ -165,8 +119,9 @@ What this means:
   help** (negative results in docs/EVALUATION.md).
 * **Not evaluated:** the TLS, JA3/JA4, QUIC, DoH and DNS-tunnelling features, the
   LSTM beacon detector, the Isolation Forest exfiltration detector and the
-  stacked ensemble. The public flow datasets used here do not contain the inputs
-  those components need. No claim is made about their detection performance.
+  stacked ensemble, and the rule detectors. The public flow datasets used here do not contain the inputs
+  those components need. No claim is made about their detection performance. On
+  the synthetic sample capture the C2 model flags most of the ordinary browsing.
 * Earlier figures (`eval/eval_*.json`, `eval/final_results.json`, and a former
   "CICIDS 2018 F1 1.000" and "100% recall" in this README) came from flawed
   evaluations: model selection on the test set, single-class samples and
@@ -179,20 +134,22 @@ API and dashboard regression tests: `python -m pytest -q` (see
 
 ```
 phantomflow/
-├── api/                    # FastAPI backend, RS256 JWT auth, RBAC
+├── api/                    # FastAPI backend, JWT auth, roles
 │   ├── auth.py             # JWT verification + LDAP/AD integration
 │   └── routes/
-│       └── analyst.py      # Analyst review, suppression, FP metrics
-├── capture/                # Packet capture (Zeek/Suricata interface)
+│       └── response.py     # Approve and undo blocks
+├── capture/
+│   └── pcap_fallback.py    # Packets or a capture file → flows → Kafka
 ├── config/
 │   ├── logging.py          # Structured JSON logging → ELK
 │   └── secrets.py          # AWS Secrets Manager / Vault integration
 ├── dashboard/              # Frontend UI
 ├── docker/
 │   ├── docker-compose.yml         # Dev: single-node
-│   └── docker-compose.prod.yml    # Prod: Kafka HA, Redis Sentinel, PG replica
+│   └── docker-compose.prod.yml    # Sketch of a replicated setup, not runnable
 ├── features/               # Feature extraction (timing, TLS, DNS, bytes)
 ├── lab/                    # Dataset tools
+│   ├── sample_pcap.py      # Writes a synthetic capture to try the pipeline
 │   ├── online_datasets.py  # Streaming dataset registry (URLs + configs)
 │   ├── stream_reader.py    # HTTP/S3 streaming reader
 │   └── feature_adapter.py  # Per-dataset column normalization
@@ -203,17 +160,16 @@ phantomflow/
 │   └── ensemble.py         # Stacking ensemble + SHAP + MITRE
 ├── monitoring/
 │   ├── drift_detector.py   # KS-test + ADWIN concept drift detection
-│   └── metrics.py          # Prometheus metrics
+│   └── metrics.py          # Prometheus metrics (not exposed yet)
 ├── pipeline/
 │   ├── orchestrator.py     # Kafka consumer → ML inference → alerts
 │   ├── db_layer.py         # Async PostgreSQL (asyncpg connection pool)
 │   ├── suppression.py      # Analyst suppression rules engine
-│   ├── active_response.py  # Human-in-the-loop blocking actions
+│   ├── active_response.py  # Approved IP blocks with nftables
 │   └── schema.sql          # Full PostgreSQL schema
 ├── sensors/
-│   └── manager.py          # Sensor fleet health + config management
-├── tests/
-│   └── test_integration.py # Integration test framework
+│   └── manager.py          # Sensor registry (not used yet)
+├── tests/                  # See docs/development.md
 └── train/
     ├── run_online.py        # ← START HERE: trains all models
     ├── online_trainer.py    # Streaming incremental trainer
@@ -228,8 +184,8 @@ phantomflow/
 
 ## Security Architecture
 
-- **JWT**: RS256 asymmetric tokens (validation doesn't need private key)
-- **RBAC**: Tier1/Tier2/Tier3 analyst roles via LDAP/Active Directory
+- **JWT**: RS256 when a key pair is configured, otherwise HS256 with a secret of at least 32 characters
+- **Roles**: analyst, tier3 and admin, from Active Directory groups
 - **Secrets**: AWS Secrets Manager / HashiCorp Vault integration in `config/secrets.py`. Local setups read `JWT_SECRET` and other values from `.env`.
 - **Active Response**: nothing is blocked automatically. Analysts queue actions and a tier3 analyst approves them. IP blocks can be enforced with Linux nftables; this is off by default. See [docs/active-response.md](docs/active-response.md).
 - **Suppression**: CIDR + port + SNI regex rules to reduce alert fatigue

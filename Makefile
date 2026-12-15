@@ -1,7 +1,7 @@
 # Makefile for PhantomFlow
 # Usage: make <target>
 
-.PHONY: help install db-init train train-quick serve api pipeline test docker-up docker-prod clean
+.PHONY: help install db-init train train-quick serve api pipeline test docker-up docker-down clean
 
 PYTHON = python3
 VENV   = venv
@@ -17,7 +17,7 @@ install: ## Install all dependencies
 	@echo "✓ Installed. Copy .env.example to .env and configure."
 
 db-init: ## Initialize PostgreSQL schema
-	psql -h $${PG_HOST:-localhost} -U $${PG_USER:-phantom} \
+	psql -h $${PG_HOST:-localhost} -p $${PG_PORT:-5433} -U $${PG_USER:-phantom} \
 	     -d $${PG_DB:-phantomflow} -f pipeline/schema.sql
 	@echo "✓ Schema applied."
 
@@ -31,10 +31,11 @@ mlflow: ## Launch MLflow experiment tracker
 	mlflow ui --backend-store-uri sqlite:///mlflow.db
 	@echo "→ http://localhost:5000"
 
-serve: api pipeline ## Start API + pipeline together
+serve: ## Start the API, the pipeline and live capture together
+	$(PYTHON) start_all.py
 
 api: ## Start the FastAPI server
-	uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
+	uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload
 
 pipeline: ## Start the Kafka-based detection pipeline
 	$(PYTHON) -m pipeline.orchestrator
@@ -45,26 +46,16 @@ test: ## Run all tests
 test-unit: ## Run unit tests only
 	pytest tests/ -v --tb=short -k "not integration"
 
-validate: ## Run pre-training validation pipeline
-	$(PYTHON) -c "from train.validation_pipeline import RobustValidator; print('Validator ready')"
-
 docker-up: ## Start dev infrastructure (Kafka, Redis, Postgres)
-	docker compose -f docker/docker-compose.yml up -d
+	docker compose --env-file .env -f docker/docker-compose.yml up -d
 	@echo "✓ Dev infrastructure up. Wait ~30s for services to be ready."
 
 docker-down: ## Stop dev infrastructure
-	docker compose -f docker/docker-compose.yml down
-
-docker-prod: ## Start production HA cluster
-	docker compose -f docker/docker-compose.prod.yml up -d
-
-docker-prod-down: ## Stop production cluster
-	docker compose -f docker/docker-compose.prod.yml down
+	docker compose --env-file .env -f docker/docker-compose.yml down
 
 clean: ## Remove generated artifacts
 	find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null; true
 	find . -name "*.pyc" -delete
-	rm -f eval/*.json
 	@echo "✓ Cleaned."
 
 clean-models: ## Remove trained models (forces retrain)
