@@ -133,11 +133,17 @@ def test_suppression_conditions(rule, flow, expected):
     assert bool(engine.should_suppress(flow, 'c2_beacon')) is expected
 
 
-def test_mock_execution_never_reported_as_success(monkeypatch):
+@pytest.mark.parametrize('step', ['approve', 'revoke'])
+def test_response_changes_need_tier3_and_a_provider(monkeypatch, step):
     monkeypatch.setattr(main.db, 'pool', MagicMock())
+    monkeypatch.delenv('RESPONSE_PROVIDER', raising=False)
     client = TestClient(main.app)
-    assert client.patch('/api/response/queue/id/approve', headers=headers()).status_code == 403
-    assert client.patch('/api/response/queue/id/approve', headers=headers(['admin'])).status_code == 501
+    url = f'/api/response/queue/00000000-0000-0000-0000-000000000000/{step}'
+    assert client.patch(url, headers=headers()).status_code == 403
+    if step == 'approve':
+        reply = client.patch(url, headers=headers(['admin']))
+        assert reply.status_code == 501 and 'Nothing was blocked' in reply.json()['detail']
+    assert client.patch(f'/api/response/queue/not-an-id/{step}', headers=headers(['admin'])).status_code == 422
 
 
 def test_reset_requires_admin(monkeypatch):

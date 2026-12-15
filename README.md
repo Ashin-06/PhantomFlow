@@ -231,7 +231,7 @@ phantomflow/
 - **JWT**: RS256 asymmetric tokens (validation doesn't need private key)
 - **RBAC**: Tier1/Tier2/Tier3 analyst roles via LDAP/Active Directory
 - **Secrets**: AWS Secrets Manager / HashiCorp Vault integration in `config/secrets.py`. Local setups read `JWT_SECRET` and other values from `.env`.
-- **Active Response**: actions can be queued for analyst review. Execution returns 501 until an enforcement provider is wired in, so nothing is blocked automatically.
+- **Active Response**: nothing is blocked automatically. Analysts queue actions and a tier3 analyst approves them. IP blocks can be enforced with Linux nftables; this is off by default. See [docs/active-response.md](docs/active-response.md).
 - **Suppression**: CIDR + port + SNI regex rules to reduce alert fatigue
 - **Audit Log**: response actions are recorded with the approving analyst (append-only by convention, not enforced by the database).
 
@@ -278,8 +278,9 @@ entire database. **Sign out** clears the session from the current browser tab.
 WebSocket clients must send `{"token":"<access_token>"}` as their first message
 within five seconds. Unauthenticated and expired sessions are closed.
 
-Response actions can be queued for review. Execution/approval returns 501 until
-an enforcement provider is wired into these API routes; no firewall block is
-claimed or performed by this dashboard path.
+Response actions can be queued for review. Approving one returns 501 and changes
+nothing unless `RESPONSE_PROVIDER=nftables` is set
+([docs/active-response.md](docs/active-response.md)). An action is shown as
+executed only after the firewall confirmed it.
 
 See [audit notes](docs/audit-2026-10-09.md) for verification and remaining limits.
