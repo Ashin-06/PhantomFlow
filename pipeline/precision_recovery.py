@@ -36,16 +36,18 @@ class TwoStageDetector:
                 self.stage2 = loaded
                 self.stage2_features = ["iat_cv", "trend", "duration_cv", "history_len", "periodicity_score", "regularity"]
                 self.stage2_threshold = self.STAGE2_THRESHOLD
+            if len(self.stage2.classes_) < 2:
+                raise ValueError("the model was trained on one class only")
             # Force stage2_threshold to 0.45
             self.stage2_threshold = min(self.stage2_threshold, self.STAGE2_THRESHOLD)
             self.has_stage2_model = True
             print(f"[TwoStageDetector] Loaded Stage 2 ML model from {stage2_path} using features: {self.stage2_features} (threshold={self.stage2_threshold})")
-        except Exception:
+        except Exception as e:
             self.stage2 = None
             self.has_stage2_model = False
             self.stage2_features = []
             self.stage2_threshold = self.STAGE2_THRESHOLD
-            print("[TwoStageDetector] Stage 2 ML model not found. Falling back to heuristic context rules.")
+            print(f"[TwoStageDetector] Stage 2 ML model not usable ({e}). Using heuristic context rules.")
 
     def predict(self, flow_features: Dict, flow_history: List[Dict]) -> Tuple[str, float]:
         """

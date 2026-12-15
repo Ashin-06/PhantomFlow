@@ -876,7 +876,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
       </div>
 
       <!-- Floating Threat Detail Panel -->
-      <div id="map-threat-detail" class="map-floating-panel right-panel">
+      <div id="map-threat-detail" class="map-floating-panel right-panel" style="display:none">
         <div class="panel-title-cyber">
           <span>Threat Detail</span>
           <button onclick="clearMapSelection()" style="background:transparent;border:none;color:var(--text3);font-size:12px;cursor:pointer;">&times;</button>
@@ -947,7 +947,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
             </div>
             <div>
               <label style="font-size:9px;color:var(--text3);text-transform:uppercase;font-family:var(--font-mono);display:block;margin-bottom:2px">SNI Pattern</label>
-              <input type="text" id="sup-sni" class="hunt-input" style="width:100%" placeholder="e.g., *.google.com or *">
+              <input type="text" id="sup-sni" class="hunt-input" style="width:100%" placeholder="regex, e.g. \.google\.com$">
             </div>
           </div>
           <div>
@@ -1024,7 +1024,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
       <div class="metric amber"><div class="metric-lbl">Pending</div><div class="metric-val amber" id="rq-pending">0</div><div class="metric-sub">awaiting approval</div></div>
       <div class="metric green"><div class="metric-lbl">Executed</div><div class="metric-val green" id="rq-executed">0</div><div class="metric-sub">blocks active</div></div>
       <div class="metric red"><div class="metric-lbl">Failed</div><div class="metric-val red" id="rq-failed">0</div><div class="metric-sub">execution errors</div></div>
-      <div class="metric blue"><div class="metric-lbl">Expires In</div><div class="metric-val blue">24h</div><div class="metric-sub">auto-expiry failsafe</div></div>
+      <div class="metric blue"><div class="metric-lbl">Expires In</div><div class="metric-val blue">24h</div><div class="metric-sub">default block lifetime</div></div>
     </div>
     <div class="panel-hdr" style="border:1px solid var(--border);border-radius:var(--r) var(--r) 0 0">
       <span class="panel-title">Response Action Queue</span>
@@ -1624,7 +1624,7 @@ function showDetail(a) {
 
   // Sub-scores
   const subs = typeof a.sub_scores === 'string' ? JSON.parse(a.sub_scores||'{}') : (a.sub_scores || {});
-  const subRows = Object.entries(subs).map(([k,v]) =>
+  const subRows = Object.entries(subs).filter(([, v]) => v != null).map(([k,v]) =>
     `<div class="detail-row"><span class="detail-key">${esc(k)}</span><span class="detail-val">${esc(typeof v === 'number' ? v.toFixed(3) : v)}</span></div>`
   ).join('');
 
@@ -1673,11 +1673,11 @@ async function triageAlert(alertId, verdict) {
   try {
     const res = await fetch(`/api/triage/${alertId}`, {
       method:'PATCH', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({verdict, analyst_id:'soc-analyst'})
+      body: JSON.stringify({verdict})
     });
     if(res.ok) {
       const data = await res.json();
-      showToast(`✓ Marked ${verdict.replace('_',' ')}${data.model_retrained?' · Model updated':''}`, 'success');
+      showToast(`✓ Marked ${verdict.replace('_',' ')}${data.model_retrained?' · Feedback saved':''}`, 'success');
       
       // Locally remove from live alerts to make it instantaneous
       liveAlerts = liveAlerts.filter(a => a.alert_id !== alertId);
@@ -1754,7 +1754,7 @@ async function resetSuite() {
       // Reload Suppression Rules
       if (typeof loadSuppressionRules === 'function') loadSuppressionRules();
     } else {
-      showToast('Reset failed: ' + res.status, 'error');
+      showToast('Reset failed: ' + await errorText(res), 'error');
     }
   } catch (e) {
     showToast('Reset error: ' + e.message, 'error');
@@ -3071,7 +3071,7 @@ async function createSuppressionRule(e) {
   const dst_ip = document.getElementById('sup-dst').value.trim();
   const dport_val = document.getElementById('sup-port').value.trim();
   const dst_port = (dport_val && dport_val !== '*') ? parseInt(dport_val) : null;
-  const sni_pattern = document.getElementById('sup-sni').value.trim() || null;
+  const sni_pattern = document.getElementById('sup-sni').value.trim().replace(/^\*$/, '') || null;
   const justification = document.getElementById('sup-reason').value;
 
   const payload = {
@@ -3097,7 +3097,7 @@ async function createSuppressionRule(e) {
       refreshSOC();
     } else {
       const errData = await res.json();
-      showToast('Failed to create rule: ' + (errData.detail || res.statusText), 'error');
+      showToast('Failed to create rule: ' + (Array.isArray(errData.detail) ? errData.detail.map(d => d.msg).join('; ') : errData.detail || res.statusText), 'error');
     }
   } catch(e) { showToast('Error: ' + e.message, 'error'); }
 }
@@ -3243,59 +3243,10 @@ async function fetchLiveFlows() {
     lastFetchedFlows = flows;
     applyFlowFilterAndRender();
   } catch (e) {
-    console.warn('[LiveFlows] Fetch failed, falling back to simulated data: ', e);
-    const fallback = generateFallbackFlows();
-    lastFetchedFlows = fallback;
-    applyFlowFilterAndRender();
+    lastFetchedFlows = [];
+    const tbody = document.getElementById('live-flows-tbody');
+    if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:var(--red);padding:40px;">Flows could not be loaded (${esc(e.message)}). Retrying.</td></tr>`;
   }
-}
-
-function generateFallbackFlows() {
-  const mock_flows = [];
-  const protocols = ["TCP", "TCP", "TCP", "UDP"];
-  const common_ports = [443, 80, 53, 22, 445, 3389];
-  const common_snis = [
-    "cdn-delivery.cloudnest.io",
-    "upload.filesync-cdn.com",
-    "safebrowsing.googleapis.com",
-    "microsoft.com",
-    "github.com",
-    "aws.amazon.com",
-    "windowsupdate.com",
-    "analytics.google.com"
-  ];
-  const now = Date.now() / 1000;
-  for (let i = 0; i < 50; i++) {
-    const src_ip = `10.14.${Math.floor(Math.random() * 99) + 1}.${Math.floor(Math.random() * 254) + 1}`;
-    const is_ext = Math.random() < 0.4;
-    const dst_ip = is_ext ? `185.220.101.${Math.floor(Math.random() * 254) + 1}` : `10.14.${Math.floor(Math.random() * 99) + 1}.${Math.floor(Math.random() * 254) + 1}`;
-    const proto = protocols[Math.floor(Math.random() * protocols.length)];
-    const dport = proto === "TCP" ? common_ports[Math.floor(Math.random() * common_ports.length)] : 53;
-    
-    let sni = null;
-    let dns_query = null;
-    if (dport === 53) {
-      dns_query = is_ext ? `tunnel-beacon-${Math.floor(Math.random() * 50) + 1}.malicious-dns-domain.org` : `domain-${Math.floor(Math.random() * 900) + 100}.internal`;
-    } else if (dport === 443 || dport === 80) {
-      sni = common_snis[Math.floor(Math.random() * common_snis.length)];
-    }
-    
-    mock_flows.push({
-      flow_id: `mock-flow-${Math.floor(now) - i * 2}-${i}`,
-      timestamp: now - i * (Math.random() * 1.5 + 0.5),
-      src_ip: src_ip,
-      dst_ip: dst_ip,
-      src_port: Math.floor(Math.random() * 64512) + 1024,
-      dst_port: dport,
-      protocol: proto,
-      sni: sni,
-      duration_s: Math.random() * 9.99 + 0.01,
-      orig_bytes: Math.floor(Math.random() * 14900) + 100,
-      resp_bytes: Math.floor(Math.random() * 1999900) + 100,
-      dns_query: dns_query
-    });
-  }
-  return mock_flows;
 }
 
 function renderLiveFlowsTable(flows) {
@@ -3350,11 +3301,11 @@ function formatTime(s) {
 }
 
 function getFlowThreatBadge(flow) {
-  if (!window.liveAlerts || !window.liveAlerts.length) {
-    return '<span style="color:var(--text4)">● Benign</span>';
+  if (!liveAlerts || !liveAlerts.length) {
+    return '<span style="color:var(--text4)">● No open alert</span>';
   }
   
-  const alert = window.liveAlerts.find(a => 
+  const alert = liveAlerts.find(a => 
     (a.src === flow.src_ip && a.dst === flow.dst_ip && a.dport === flow.dst_port) ||
     (a.src === flow.dst_ip && a.dst === flow.src_ip && a.sport === flow.dst_port)
   );
@@ -3365,7 +3316,7 @@ function getFlowThreatBadge(flow) {
     return `<span class="badge" style="background: ${esc(color)}1a; color: ${esc(color)}; border: 1px solid ${esc(color)}33; text-shadow: 0 0 4px ${esc(color)}88; box-shadow: 0 0 6px ${esc(color)}22">⚠️ ${esc(typeLabel)}</span>`;
   }
   
-  return '<span style="color:var(--text4)">● Benign</span>';
+  return '<span style="color:var(--text4)">● No open alert</span>';
 }
 
 // ─── Interactive Features & Helpers ───────────────────────────────────────────
@@ -3600,7 +3551,8 @@ function prefillSuppressionFromAlert(alertId) {
   document.getElementById('sup-src').value = alert.src || '*';
   document.getElementById('sup-dst').value = alert.dst || '*';
   document.getElementById('sup-port').value = alert.dport || '*';
-  document.getElementById('sup-sni').value = alert.sni || '*';
+  // The field is a regular expression and the name came from the network: match that exact name only
+  document.getElementById('sup-sni').value = alert.sni ? '^' + alert.sni.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$' : '';
   document.getElementById('sup-reason').value = `Analyst suppression based on Alert ${esc(alert.alert_id)}`;
   
   showToast(`Prefilled suppression rule for alert ${alertId.slice(0, 8)}`, 'info');

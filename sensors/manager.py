@@ -47,7 +47,7 @@ class SensorManager:
             rows = await conn.fetch("""
                 SELECT sensor_id, hostname 
                 FROM sensors 
-                WHERE last_heartbeat < NOW() - INTERVAL '$1 seconds'
+                WHERE last_heartbeat < NOW() - make_interval(secs => $1)
                 AND is_active = TRUE
             """, threshold_seconds)
             return [dict(r) for r in rows]

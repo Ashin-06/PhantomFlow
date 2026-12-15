@@ -62,7 +62,7 @@ class StructuredLogger:
             dst=alert.get("dst"),
             threat=alert.get("threat_type"),
             confidence=alert.get("confidence"),
-            severity=alert.get("alert_severity"),
+            severity=alert.get("alert_severity") or alert.get("severity"),
             ttps=alert.get("mitre_ttps"),
         )
 

@@ -1,12 +1,12 @@
 from fastapi import FastAPI, Depends, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import os
+import asyncpg
 import redis
 import json
 import subprocess
 import sys
 import asyncio
-from urllib.parse import quote
 from fastapi.security import HTTPAuthorizationCredentials
 from contextlib import asynccontextmanager
 
@@ -21,12 +21,7 @@ from config.secrets import SecretsManager, redis_options
 from pipeline.db_layer import Database
 
 secrets = SecretsManager()
-db_creds = secrets.get_db_credentials()
-DATABASE_URL = (
-    f"postgresql://{quote(db_creds.get('user', 'phantom'), safe='')}:{quote(db_creds.get('password', ''), safe='')}"
-    f"@{db_creds.get('host', 'localhost')}:{db_creds.get('port', '5432')}/{db_creds.get('db', 'phantomflow')}"
-)
-db = Database(DATABASE_URL)
+db = Database(secrets.get_db_url())
 
 # Redis setup (synchronous client for fast endpoints)
 REDIS_OPTIONS = redis_options(socket_connect_timeout=2, socket_timeout=2)
@@ -331,6 +326,13 @@ def health_check():
 async def redis_unavailable(request, exc):
     from fastapi.responses import JSONResponse
     return JSONResponse(status_code=503, content={"detail": "Telemetry storage is unavailable"})
+
+
+@app.exception_handler(asyncpg.DataError)
+async def value_not_storable(request, exc):
+    """For example a NUL character in a note."""
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=422, content={"detail": "The request has a value the database cannot store"})
 
 
 @app.get("/ready")

@@ -117,6 +117,12 @@ class PhantomFlowEnsemble:
             self.inv_imputer = joblib.load(paths["inv_imputer"])
             self.inv_scaler = joblib.load(paths["inv_scaler"])
             self.inv_model = joblib.load(paths["inv_model"])
+            # Loaded once here: it reads four model files
+            from pipeline.precision_recovery import TwoStageDetector
+            self.two_stage = TwoStageDetector(stage1_threshold=self.c2_threshold)
+            for forest in (self.two_stage.stage2, self.exfil_det.iso_forest):
+                if forest is not None:
+                    forest.n_jobs = 1  # starting threads costs far more than scoring one flow
             print(f"[Ensemble] Calibrated invariant model loaded successfully (hunt_mode: {self.hunt_mode}, threshold: {self.c2_threshold})")
         else:
             self.inv_model = None
@@ -193,8 +199,6 @@ class PhantomFlowEnsemble:
             # Predict C2 based on calibrated threshold
             if z >= self.c2_threshold:
                 try:
-                    from pipeline.precision_recovery import TwoStageDetector
-                    two_stage = TwoStageDetector(stage1_threshold=self.c2_threshold)
                     flow_dict = {
                         "duration_s": flow_features.duration_s,
                         "total_bytes": flow_features.total_bytes,
@@ -204,7 +208,7 @@ class PhantomFlowEnsemble:
                         "bytes_ratio": bytes_ratio
                     }
                     history_list = flow_history if flow_history is not None else []
-                    pred_label, pred_prob = two_stage.predict(flow_dict, history_list)
+                    pred_label, pred_prob = self.two_stage.predict(flow_dict, history_list)
                     if pred_label in ["c2_beacon", "c2_suspicious_strong"]:
                         is_c2_by_inv = True
                         inv_confidence = pred_prob
@@ -280,7 +284,11 @@ class PhantomFlowEnsemble:
             pkts_s   = float(flow_features.pkts_per_sec)
 
             # Filter 1: Very short sessions with large download ratio = web browsing, not C2
-            if duration < 5.0 and bytes_r < 0.3 and orig_b < 5000:
+            # Filter 0: nothing came back = a scan or a dead host, not a C2 session
+            if resp_b <= 0:
+                predicted_class = 0
+                confidence = float(1.0 - inv_confidence)
+            elif duration < 5.0 and bytes_r < 0.3 and orig_b < 5000:
                 predicted_class = 0
                 confidence = float(1.0 - inv_confidence)
             # Filter 2: Large outbound bulk transfer = exfil candidate, not beaconing
@@ -339,13 +347,15 @@ class PhantomFlowEnsemble:
                            feat: FlowFeatures, attn: np.ndarray) -> str:
         if threat_type == "c2_beacon":
             period = feat.dominant_period_ms / 1000
-            return (
-                f"C2 beaconing detected. Beacon interval ≈ {period:.1f}s "
-                f"(periodicity score: {feat.periodicity_score:.2f}). "
-                f"JA3 hash {feat.ja3_hash[:16]}... matched known C2 profile "
-                f"(score: {feat.ja3_malware_score:.2f}). "
-                f"IAT coefficient of variation: {feat.iat_cv:.3f} (low jitter)."
+            text = (
+                f"Possible C2 beaconing: the size and duration of this flow, and the other recent flows of the "
+                f"host, look like C2. Flow: {feat.orig_bytes} bytes up, {feat.resp_bytes} down, {feat.duration_s:.1f}s."
             )
+            if feat.periodicity_score > 0.5:
+                text += f" Packets repeat about every {period:.1f}s (score {feat.periodicity_score:.2f})."
+            if feat.ja3_malware_score > 0:
+                text += f" JA3 {feat.ja3_hash} is on the known-C2 list (score {feat.ja3_malware_score:.2f})."
+            return text
         elif threat_type == "dns_tunnel":
             return (
                 f"DNS tunneling detected. Query '{feat.dns_query[:40]}...' has "

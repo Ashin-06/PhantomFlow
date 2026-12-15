@@ -27,11 +27,10 @@ class Severity(str, Enum):
 
 
 class SubScores(BaseModel):
-    beacon_prob: float = 0.0
-    dns_tunnel_prob: float = 0.0
-    exfil_score: float = 0.0
-    anomaly_score: float = 0.0
-    lateral_movement_score: float = 0.0
+    """Model scores stored with the alert. None when a rule, not the models, raised it."""
+    beacon_prob: Optional[float] = None
+    dns_tunnel_prob: Optional[float] = None
+    exfil_score: Optional[float] = None
 
 
 class MITRETechnique(BaseModel):

@@ -378,7 +378,7 @@ class FeatureExtractor:
         # Ingest new capture features
         f.cert_validity_days = float(flow_record.get("cert_validity_days", 0.0) or 0.0)
         f.cert_self_signed = bool(flow_record.get("cert_self_signed", False))
-        f.ja4_hash = flow_record.get("ja4_hash", "")
+        f.ja4_hash = flow_record.get("ja4") or flow_record.get("ja4_hash", "")
         f.payload_entropy = float(flow_record.get("payload_entropy", 0.0) or 0.0)
         
         # JA3/JA4 malware scores
