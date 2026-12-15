@@ -130,3 +130,6 @@ certs/*.pub
 
 # Evaluation datasets (fetched by python -m evaluation.download)
 /data/
+
+# Code map for AI agents (see AGENTS.md)
+graphify-out/
