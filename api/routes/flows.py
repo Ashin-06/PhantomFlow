@@ -16,7 +16,7 @@ r = redis.Redis(**redis_options())
 async def list_recent_flows(
     request: Request,
     limit: int = Query(50, ge=1, le=1000),
-    offset: int = Query(0, ge=0)
+    offset: int = Query(0, ge=0, le=10_000_000)
 ):
     """List recent flows from PostgreSQL database, with mock data fallback for demo/bypass mode."""
     db = request.app.state.db

@@ -13,6 +13,7 @@ import os
 import json
 import logging
 from functools import lru_cache
+from urllib.parse import quote
 
 try:
     from dotenv import load_dotenv
@@ -110,6 +111,12 @@ class SecretsManager:
     # ── Convenience helpers ───────────────────────────────────────────────────
     def get_db_credentials(self) -> dict:
         return self.get_secret("phantomflow/postgres")
+
+    def get_db_url(self) -> str:
+        """PostgreSQL URL. User and password are quoted, so characters like @ and / work."""
+        c = self.get_db_credentials()
+        return (f"postgresql://{quote(c.get('user', 'phantom'), safe='')}:{quote(c.get('password', ''), safe='')}"
+                f"@{c.get('host', 'localhost')}:{c.get('port', '5432')}/{c.get('db', 'phantomflow')}")
 
     def get_redis_password(self) -> str:
         return self.get_secret("phantomflow/redis").get("password", "")

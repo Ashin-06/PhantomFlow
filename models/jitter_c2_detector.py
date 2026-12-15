@@ -23,9 +23,9 @@ class JitterC2Detector:
     MIN_SEQUENCE_LENGTH = 8
     MAX_SEQUENCE_LENGTH = 25
     
-    # Static beacons have CV < 0.05. Randomized beacons (jitter) have CV between 0.05 and 0.45.
+    # Regular beacons have a CV near 0, beacons with jitter up to about 0.45.
     # Benign human browsing exhibits much higher variance (CV > 1.2).
-    MIN_JITTER_CV = 0.05
+    # Benign polling (NTP, monitoring) looks the same: hide it with a suppression rule.
     MAX_JITTER_CV = 0.45
     
     def __init__(self, redis_client=None):
@@ -49,7 +49,7 @@ class JitterC2Detector:
         cv = std_val / mean_val
 
         # 1. Check if the interval Coefficient of Variation falls within the automated jitter range
-        if self.MIN_JITTER_CV <= cv <= self.MAX_JITTER_CV:
+        if cv <= self.MAX_JITTER_CV:
             # 2. Check for Packet Payload Uniformity
             # Automated beacons typically transmit highly consistent packet sizes (check-in metadata)
             mean_size = np.mean(sizes)
@@ -72,7 +72,7 @@ class JitterC2Detector:
                     confidence=round(confidence, 3),
                     estimated_jitter=round(cv * 100, 1),
                     explanation=(
-                        f"Jittered C2 beacon detected. Average interval is {mean_val:.1f} seconds "
+                        f"C2 beacon detected. Average interval is {mean_val:.1f} seconds "
                         f"with {cv*100:.1f}% interval jitter. Payload packet sizes are highly uniform "
                         f"(Size CV: {size_cv*100:.1f}%), indicating automated heartbeats."
                     ),

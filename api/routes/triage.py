@@ -2,7 +2,9 @@
 """
 Analyst Triage API — mark alerts as true/false positive and trigger model feedback.
 """
-from fastapi import APIRouter, HTTPException, Request, BackgroundTasks
+from uuid import UUID
+from fastapi import APIRouter, Depends, HTTPException, Request, BackgroundTasks
+from api.auth import get_current_user
 from pydantic import BaseModel
 from typing import Literal, Optional
 import logging
@@ -13,7 +15,6 @@ router = APIRouter(prefix="/api/triage", tags=["triage"])
 class TriageRequest(BaseModel):
     verdict: Literal["true_positive", "false_positive", "unsure"]
     notes: Optional[str] = None
-    analyst_id: Optional[str] = "analyst"
 
 class TriageResponse(BaseModel):
     alert_id: str
@@ -34,10 +35,11 @@ def _run_feedback(features: dict, label: int, redis_client):
 
 @router.patch("/{alert_id}", response_model=TriageResponse)
 async def triage_alert(
-    alert_id: str,
+    alert_id: UUID,
     body: TriageRequest,
     request: Request,
-    background_tasks: BackgroundTasks
+    background_tasks: BackgroundTasks,
+    user: dict = Depends(get_current_user),
 ):
     """Analyst verdict on an alert — updates DB and triggers incremental model update."""
     db = request.app.state.db
@@ -52,9 +54,9 @@ async def triage_alert(
         db_status = "confirmed_tp" if body.verdict == "true_positive" else ("false_positive" if body.verdict == "false_positive" else "unreviewed")
         await conn.execute(
             """UPDATE alerts 
-               SET analyst_status=$1, analyst_notes=$2, reviewed_at=NOW()
+               SET analyst_status=$1, analyst_notes=$2, analyst_id=$4, reviewed_at=NOW()
                WHERE alert_id=$3::uuid""",
-            db_status, body.notes, alert_id
+            db_status, body.notes, alert_id, user["sub"]
         )
         flow = await conn.fetchrow(
             "SELECT * FROM flows WHERE flow_id = $1::uuid", alert["flow_id"]
@@ -133,10 +135,10 @@ async def triage_alert(
         model_retrained = True
 
     return TriageResponse(
-        alert_id=alert_id,
+        alert_id=str(alert_id),
         verdict=body.verdict,
         model_retrained=model_retrained,
-        message=f"Alert marked '{body.verdict}'. {'Model update scheduled.' if model_retrained else ''}"
+        message=f"Alert marked '{body.verdict}'. {'Feedback model update scheduled.' if model_retrained else ''}"
     )
 
 @router.get("/stats")

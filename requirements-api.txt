@@ -1,6 +1,6 @@
 # Lightweight API and regression-test dependencies (no ML or capture stack).
 fastapi>=0.110,<1
-uvicorn>=0.30,<1
+uvicorn[standard]>=0.30,<1
 redis>=5,<7
 asyncpg>=0.29,<1
 PyJWT[crypto]>=2.10,<3

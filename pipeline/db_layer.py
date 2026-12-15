@@ -92,7 +92,7 @@ class Database:
         if self.pool is None:
             return
         import uuid as uuid_mod
-        from datetime import datetime
+        from datetime import datetime, timezone
         async with self.pool.acquire() as conn:
             # Normalize flow_id to a proper UUID string
             raw_uid = flow.get("uid", str(uuid_mod.uuid4()))
@@ -112,7 +112,7 @@ class Database:
             if ts:
                 dt = datetime.fromtimestamp(float(ts)) if isinstance(ts, (int, float)) else ts
             else:
-                dt = datetime.utcnow()
+                dt = datetime.now(timezone.utc)
 
             # Normalize protocol: convert integer codes to string names
             raw_proto = flow.get("proto", "TCP")
@@ -139,10 +139,10 @@ class Database:
                 await conn.execute("""
                     INSERT INTO flows (
                         flow_id, timestamp, src_ip, dst_ip, src_port, dst_port,
-                        protocol, sni, ja3_hash, duration_s, orig_bytes, resp_bytes, bytes_ratio,
+                        protocol, sni, ja3_hash, ja4_hash, duration_s, orig_bytes, resp_bytes, bytes_ratio,
                         iat_mean_ms, iat_cv, periodicity_score, dominant_period_ms,
                         dns_query, dns_entropy
-                    ) VALUES ($1::uuid, $2, $3::inet, $4::inet, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+                    ) VALUES ($1::uuid, $2, $3::inet, $4::inet, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
                 """,
                     flow_uuid,
                     dt,
@@ -153,6 +153,7 @@ class Database:
                     protocol,
                     flow.get("server_name") or flow.get("sni"),
                     ja3_hash,
+                    (flow.get("ja4") or flow.get("ja4_hash") or None),
                     float(features.duration_s) if (features and hasattr(features, "duration_s")) else float(flow.get("duration_s") or 0),
                     orig_bytes,
                     resp_bytes,
@@ -177,7 +178,7 @@ class Database:
                 SELECT f.*, r.analyst_label, r.analyst_notes, r.reviewed_at
                 FROM flows f
                 JOIN analyst_reviews r ON f.flow_id = r.flow_id
-                WHERE r.reviewed_at > NOW() - INTERVAL '$1 days'
+                WHERE r.reviewed_at > NOW() - make_interval(days => $1)
                 AND r.analyst_label IS NOT NULL
                 ORDER BY r.reviewed_at DESC
             """, days)

@@ -1,3 +1,11 @@
+"""
+Packet capture for any system with libpcap or Npcap, live or from a file. Groups packets
+into flows and publishes one record per flow to Kafka.
+
+    python -m capture.pcap_fallback                    # live, needs administrator rights
+    python -m capture.pcap_fallback --pcap file.pcap   # replay a capture file
+"""
+import argparse
 import logging
 import json
 import os
@@ -6,7 +14,9 @@ import uuid
 import struct
 import hashlib
 import time
-from scapy.all import sniff, IP, IPv6, TCP, UDP
+import math
+from collections import Counter
+from scapy.all import sniff, DNSQR, IP, IPv6, TCP, UDP
 from kafka import KafkaProducer
 import dpkt
 from cryptography import x509
@@ -15,8 +25,100 @@ from cryptography.x509.oid import ExtensionOID
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("PhantomFlow-Windows-Capture")
 
+class FlowTable:
+    """
+    Groups packets into two-way flows. The detectors expect one record per connection,
+    with duration, bytes and packet counts in both directions. Time comes from the
+    packets, so a capture file gives the same flows as live traffic.
+    """
+    IDLE_S = 30        # no packets for this long: the flow is over
+    CLOSED_S = 1       # after FIN from both sides or RST: room for the last ACKs
+    ACTIVE_S = 120     # longer flows are reported in parts
+    MAX_FLOWS = 50_000 # a flood of new flows pushes out the oldest
+    MAX_PACKETS = 200  # packet times and sizes kept per flow
+    SAMPLE = 16_384    # uploaded bytes kept for the entropy
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.flows = {}
+        self.last_sweep = 0.0
+
+    def add(self, now, src, dst, sport, dport, proto, size, payload=b"", flags="", extra=None):
+        if abs(now - self.last_sweep) >= 1:
+            self.last_sweep = now
+            for key in [k for k, f in self.flows.items() if self._is_over(f, now)]:
+                self._finish(key)
+
+        key = (proto, *sorted([(src, sport), (dst, dport)]))
+        flow = self.flows.get(key)
+        if flow and "S" in flags and "A" not in flags and (flow["fins"] or flow["reset"]):
+            self._finish(key)  # the same ports are used for a new connection
+            flow = None
+        if flow is None:
+            if len(self.flows) >= self.MAX_FLOWS:
+                self._finish(next(iter(self.flows)))
+            # The sender of the first packet is the client, unless that packet is clearly a reply
+            if ("S" in flags and "A" in flags) or ("S" not in flags and sport < 1024 <= dport):
+                client, server = (dst, dport), (src, sport)
+            else:
+                client, server = (src, sport), (dst, dport)
+            flow = self.flows[key] = {
+                "client": client, "server": server, "proto": proto, "first": now, "last": now,
+                "bytes": [0, 0], "pkts": [0, 0], "iats": [], "sizes": [], "sample": bytearray(),
+                "fins": set(), "reset": False, "extra": {},
+            }
+
+        back = int((src, sport) != flow["client"])
+        flow["bytes"][back] += size
+        flow["pkts"][back] += 1
+        if len(flow["sizes"]) < self.MAX_PACKETS:
+            flow["iats"].append(max(0.0, now - flow["last"]) * 1000)
+            flow["sizes"].append(size)
+        flow["last"] = max(flow["last"], now)
+        if not back:
+            flow["sample"] += payload[:self.SAMPLE - len(flow["sample"])]
+        if "F" in flags:
+            flow["fins"].add(back)
+        flow["reset"] = flow["reset"] or "R" in flags
+        flow["extra"].update(extra or {})
+
+    def _is_over(self, flow, now):
+        closed = flow["reset"] or len(flow["fins"]) == 2
+        return (now - flow["last"] > (self.CLOSED_S if closed else self.IDLE_S)
+                or now - flow["first"] > self.ACTIVE_S)
+
+    def _finish(self, key):
+        f = self.flows.pop(key)
+        duration = f["last"] - f["first"]
+        self.emit({
+            "uid": str(uuid.uuid4()),
+            "src_ip": f["client"][0], "src_port": f["client"][1],
+            "dst_ip": f["server"][0], "dst_port": f["server"][1],
+            "proto": f["proto"], "timestamp": f["first"], "duration_s": duration,
+            "bytes_out": f["bytes"][0], "orig_bytes": f["bytes"][0], "resp_bytes": f["bytes"][1],
+            "orig_pkts": f["pkts"][0], "resp_pkts": f["pkts"][1],
+            "bytes_per_sec": sum(f["bytes"]) / max(duration, 0.001),
+            "pkts_per_sec": sum(f["pkts"]) / max(duration, 0.001),
+            "pkt_iats": f["iats"], "pkt_sizes": f["sizes"],
+            "payload_entropy": shannon_entropy(bytes(f["sample"])),
+            **f["extra"],
+        })
+
+    def flush(self):
+        for key in list(self.flows):
+            self._finish(key)
+
+
+def shannon_entropy(data: bytes) -> float:
+    if not data:
+        return 0.0
+    return round(-sum(c / len(data) * math.log2(c / len(data)) for c in Counter(data).values()), 4)
+
+
 class FallbackCapture:
     def __init__(self, bootstrap_servers=None):
+        self.topic = os.getenv("KAFKA_TOPIC", "network-flows")
+        self.flows = FlowTable(lambda record: self.producer.send(self.topic, value=record))
         bootstrap_servers = bootstrap_servers or os.getenv("KAFKA_BOOTSTRAP_SERVERS", os.getenv("KAFKA_BROKER", "127.0.0.1:9092"))
         self.producer = KafkaProducer(
             bootstrap_servers=bootstrap_servers,
@@ -30,19 +132,6 @@ class FallbackCapture:
         self.session_states = {}           # (src_ip, src_port, dst_ip, dst_port) -> dict
         self.state_timestamps = {}         # (src_ip, src_port, dst_ip, dst_port) -> float
         self.packet_count = 0
-
-    def _shannon_entropy(self, data: bytes) -> float:
-        if not data:
-            return 0.0
-        import math
-        from collections import Counter
-        entropy = 0.0
-        length = len(data)
-        counts = Counter(data)
-        for count in counts.values():
-            p = count / length
-            entropy -= p * math.log2(p)
-        return round(entropy, 4)
 
     def _compute_ja3_ja4_from_ch(self, ch) -> tuple:
         try:
@@ -191,13 +280,8 @@ class FallbackCapture:
                 return
 
             session_key = (src_ip, src_port, dst_ip, dst_port)
-            entropy = 0.0
 
-            # 1. Shannon Payload Entropy calculation
-            if payload_bytes and TCP in packet:
-                entropy = self._shannon_entropy(payload_bytes)
-
-            # 2. TLS Handshake Reassembly and Parsing
+            # TLS Handshake Reassembly and Parsing
             if TCP in packet and payload_bytes:
                 # If handshake record starts
                 is_handshake_start = len(payload_bytes) >= 3 and payload_bytes[0] == 0x16 and payload_bytes[1] == 0x03 and (0x01 <= payload_bytes[2] <= 0x03)
@@ -255,33 +339,28 @@ class FallbackCapture:
             if self.packet_count % 100 == 0:
                 self._cleanup_expired_sessions()
 
-            flow_id = str(uuid.uuid4())
-            metadata = {
-                "uid": flow_id,
-                "src_ip": src_ip,
-                "dst_ip": dst_ip,
-                "src_port": src_port,
-                "dst_port": dst_port,
-                "proto": proto,
-                "bytes_out": payload_len,
-                "timestamp": float(packet.time),
-                "payload_entropy": entropy
-            }
-
-            # Check for TLS session state in either direction
-            state = self.session_states.get(session_key) or self.session_states.get((dst_ip, dst_port, src_ip, src_port))
-            if state:
-                metadata.update(state)
-
-            self.producer.send('network-flows', value=metadata)
+            extra = dict(self.session_states.get(session_key) or {})
+            if DNSQR in packet:
+                extra["dns_query"] = packet[DNSQR].qname.decode(errors="ignore").rstrip(".")
+            self.flows.add(float(packet.time), src_ip, dst_ip, src_port, dst_port, proto, payload_len,
+                           payload_bytes if TCP in packet else b"",
+                           str(packet[TCP].flags) if TCP in packet else "", extra)
                 
         except Exception as e:
             logger.error(f"Error processing packet: {e}")
 
-    def start(self, interface=None):
-        logger.info(f"Starting native Windows packet capture on {interface or 'all interfaces'}...")
-        sniff(iface=interface, prn=self.process_packet, store=False)
+    def start(self, interface=None, pcap=None):
+        logger.info(f"Reading {pcap}" if pcap else f"Capturing on {interface or 'all interfaces'}...")
+        source = {"offline": pcap} if pcap else {"iface": interface}
+        try:
+            sniff(prn=self.process_packet, store=False, **source)
+        finally:
+            self.flows.flush()
+            self.producer.flush()
 
 if __name__ == "__main__":
-    capture = FallbackCapture()
-    capture.start()
+    parser = argparse.ArgumentParser(description="Publish network flows to Kafka")
+    parser.add_argument("--pcap", help="read this capture file instead of live traffic")
+    parser.add_argument("--interface", help="capture on this interface only")
+    args = parser.parse_args()
+    FallbackCapture().start(args.interface, args.pcap)

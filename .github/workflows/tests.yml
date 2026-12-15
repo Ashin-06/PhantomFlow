@@ -29,6 +29,16 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements-eval.txt
       - run: python -m pytest -q tests/test_eval_metrics.py tests/test_eval_features.py tests/test_feature_extraction.py tests/test_model_contract.py
+  pipeline:
+    # Everything in requirements.txt: capture, pipeline and the saved models
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --no-cache-dir -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pytest -q -rs
   enforcement:
     # Real nft in throwaway network namespaces, and the audit SQL on a real PostgreSQL
     runs-on: ubuntu-latest

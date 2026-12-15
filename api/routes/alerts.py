@@ -2,6 +2,7 @@ from fastapi import APIRouter, Query, HTTPException, Depends, Request
 from typing import Optional, List
 from api.models import PhantomFlowAlert, AlertListResponse, ThreatType, Severity
 import json
+from uuid import UUID
 from api.auth import require_role
 
 router = APIRouter(prefix="/api/alerts", tags=["alerts"])
@@ -9,11 +10,32 @@ router = APIRouter(prefix="/api/alerts", tags=["alerts"])
 def get_db(request: Request):
     return request.app.state.db
 
+def _to_alert(r) -> PhantomFlowAlert:
+    shap = r["shap_values"] or {}
+    return PhantomFlowAlert(
+        alert_id=str(r["alert_id"]),
+        flow_id=str(r["flow_id"]),
+        timestamp=r["timestamp"].timestamp(),
+        threat_type=r["threat_type"],
+        alert_severity=r["severity"],
+        confidence=r["confidence"],
+        sub_scores={k: r[k] for k in ("beacon_prob", "dns_tunnel_prob", "exfil_score")},
+        src=str(r["src"]),
+        dst=str(r["dst"]),
+        dport=r["dport"] or 0,
+        sni=r["sni"],
+        explanation=r["explanation"] or "",
+        shap_values=json.loads(shap) if isinstance(shap, str) else shap,
+        mitre_ttps=r["mitre_ttps"] or [],
+        analyst_status=r["analyst_status"] or "unreviewed",
+    )
+
+
 @router.get("", response_model=AlertListResponse)
 async def list_alerts(
     request: Request,
     limit: int = Query(100, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=10_000_000),
     severity: Optional[Severity] = None,
     threat_type: Optional[ThreatType] = None,
     src: Optional[str] = None,
@@ -62,49 +84,7 @@ async def list_alerts(
         total = await conn.fetchval(count_query, *args)
         rows = await conn.fetch(full_query, *args)
 
-    alerts = []
-    for r in rows:
-        alert_dict = dict(r)
-        
-        # Parse mitre_ttps — stored as string like "['T1071.001', 'T1573.001']" in DB
-        raw_mitre = alert_dict.get("mitre_ttps") or []
-        if isinstance(raw_mitre, str):
-            import ast
-            try:
-                raw_mitre = ast.literal_eval(raw_mitre)
-            except Exception:
-                raw_mitre = [x.strip().strip("'\"") for x in raw_mitre.strip("[]").split(",") if x.strip()]
-        if not isinstance(raw_mitre, list):
-            raw_mitre = list(raw_mitre) if raw_mitre else []
-        
-        # Parse shap_values — stored as jsonb but may be a string or dict
-        raw_shap = alert_dict.get("shap_values") or {}
-        if isinstance(raw_shap, str):
-            try:
-                raw_shap = json.loads(raw_shap)
-            except Exception:
-                try:
-                    import ast
-                    raw_shap = ast.literal_eval(raw_shap)
-                except Exception:
-                    raw_shap = {}
-        
-        alerts.append(PhantomFlowAlert(
-            alert_id=str(alert_dict["alert_id"]),
-            flow_id=str(alert_dict["flow_id"]),
-            timestamp=alert_dict["timestamp"].timestamp(),
-            threat_type=alert_dict["threat_type"],
-            alert_severity=alert_dict["severity"],
-            confidence=alert_dict["confidence"],
-            src=str(alert_dict.get("src", "0.0.0.0")),
-            dst=str(alert_dict.get("dst", "0.0.0.0")),
-            dport=int(alert_dict.get("dport") or 0),
-            sni=alert_dict.get("sni"),
-            explanation=alert_dict.get("explanation", ""),
-            shap_values=raw_shap,
-            mitre_ttps=raw_mitre,
-            analyst_status=alert_dict.get("analyst_status", "unreviewed"),
-        ))
+    alerts = [_to_alert(r) for r in rows]
 
     return AlertListResponse(alerts=alerts, total=total)
 
@@ -132,15 +112,15 @@ async def reset_database(request: Request):
     # 2. Flush Redis
     if redis_client:
         try:
-            redis_client.flushall()
+            redis_client.flushdb()
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Redis flushall failed: {e}")
+            raise HTTPException(status_code=500, detail=f"Redis flush failed: {e}")
             
     return {"status": "success", "message": "Database and Redis reset successfully."}
 
 
 @router.get("/{alert_id}", response_model=PhantomFlowAlert)
-async def get_alert(request: Request, alert_id: str):
+async def get_alert(request: Request, alert_id: UUID):
     """Get a specific alert by ID."""
     db = get_db(request)
     async with db.pool.acquire() as conn:
@@ -153,48 +133,6 @@ async def get_alert(request: Request, alert_id: str):
     if not r:
         raise HTTPException(status_code=404, detail="Alert not found")
         
-    alert_dict = dict(r)
-    
-    # Parse mitre_ttps — stored as string like "['T1071.001', 'T1573.001']" in DB
-    raw_mitre = alert_dict.get("mitre_ttps") or []
-    if isinstance(raw_mitre, str):
-        import ast
-        try:
-            raw_mitre = ast.literal_eval(raw_mitre)
-        except Exception:
-            raw_mitre = [x.strip().strip("'\"") for x in raw_mitre.strip("[]").split(",") if x.strip()]
-    if not isinstance(raw_mitre, list):
-        raw_mitre = list(raw_mitre) if raw_mitre else []
-        
-    # Parse shap_values — stored as jsonb but may be a string or dict
-    raw_shap = alert_dict.get("shap_values") or {}
-    if isinstance(raw_shap, str):
-        try:
-            raw_shap = json.loads(raw_shap)
-        except Exception:
-            try:
-                import ast
-                raw_shap = ast.literal_eval(raw_shap)
-            except Exception:
-                raw_shap = {}
-    elif not isinstance(raw_shap, dict):
-        raw_shap = dict(raw_shap) if raw_shap else {}
-
-    return PhantomFlowAlert(
-        alert_id=str(alert_dict["alert_id"]),
-        flow_id=str(alert_dict["flow_id"]),
-        timestamp=alert_dict["timestamp"].timestamp(),
-        threat_type=alert_dict["threat_type"],
-        alert_severity=alert_dict["severity"],
-        confidence=alert_dict["confidence"],
-        src=str(alert_dict.get("src", "0.0.0.0")),
-        dst=str(alert_dict.get("dst", "0.0.0.0")),
-        dport=int(alert_dict.get("dport") or 0),
-        sni=alert_dict.get("sni"),
-        explanation=alert_dict.get("explanation", ""),
-        shap_values=raw_shap,
-        mitre_ttps=raw_mitre,
-        analyst_status=alert_dict.get("analyst_status", "unreviewed"),
-    )
+    return _to_alert(r)
 
 

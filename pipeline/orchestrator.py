@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pipeline.redis_cache import FlowStateCache
 from pipeline.db_layer import Database
@@ -21,13 +21,9 @@ LEARNING_MODE = os.getenv("LEARNING_MODE", "False").lower() in ("true", "1")
 
 # ── Setup ──────────────────────────────────────────────────────────────────────
 secrets = SecretsManager()
-db_creds = secrets.get_db_credentials()
-DATABASE_URL = (
-    f"postgresql://{db_creds.get('user', 'phantom')}:{db_creds.get('password', '')}"
-    f"@{db_creds.get('host', 'localhost')}:{db_creds.get('port', '5432')}/{db_creds.get('db', 'phantomflow')}"
-)
+DATABASE_URL = secrets.get_db_url()
 
-siem = SIEMExporter(host="127.0.0.1", port=514)
+siem = SIEMExporter(host=os.getenv("SIEM_HOST", "127.0.0.1"), port=int(os.getenv("SIEM_PORT", "514")))
 baseline = BaselineLearner()
 
 # ── Redis client (shared for stat counters + new detectors) ───────────────────
@@ -124,17 +120,6 @@ def _redis_incr_timeline():
             pass
 
 
-async def check_threat_intel(ip: str) -> str:
-    """
-    Async threat intel enrichment.
-    In production: call AbuseIPDB, VirusTotal, or internal TI platform.
-    """
-    if ip.startswith("10.") or ip.startswith("192.168.") or ip.startswith("172."):
-        return "Internal IP — no external TI lookup"
-    # TODO: replace with real aiohttp call to AbuseIPDB API
-    return "[Mock TI: check AbuseIPDB / VirusTotal in production]"
-
-
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -160,30 +145,23 @@ def start_health_server():
         log.warning("Failed to start health check server", error=str(e))
 
 async def redis_suppression_listener(suppression_engine: SuppressionEngine):
-    """Listens for rule modifications in Redis and reloads suppression rules."""
-    if _redis:
+    """
+    Reloads suppression rules when one changes, and once a minute in any case, so that
+    expired rules stop matching and a lost Redis connection does not freeze the rules.
+    """
+    import redis.asyncio as async_redis
+    while True:
         try:
-            import redis.asyncio as async_redis
-            r_async = async_redis.Redis(**redis_options())
-            pubsub = r_async.pubsub()
-            await pubsub.subscribe("suppression:reload")
-            log.info("Orchestrator subscribed to suppression:reload channel")
-            while True:
-                msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
-                if msg:
-                    log.info("Suppression rule change detected! Reloading rules...")
+            async with async_redis.Redis(**redis_options()) as client, client.pubsub() as pubsub:
+                await pubsub.subscribe("suppression:reload")
+                while True:
                     await suppression_engine.reload_rules()
-                await asyncio.sleep(0.5)
+                    await pubsub.get_message(ignore_subscribe_messages=True, timeout=60)
         except asyncio.CancelledError:
-            log.info("Redis suppression listener cancelled")
+            raise
         except Exception as e:
-            log.warning("Error in Redis suppression listener", exc=e)
-        finally:
-            try:
-                await pubsub.unsubscribe("suppression:reload")
-                await r_async.close()
-            except Exception:
-                pass
+            log.warning("Suppression rule reload failed, trying again", error=str(e))
+            await asyncio.sleep(5)
 
 async def run_pipeline():
     log.info("Starting PhantomFlow Async Orchestrator",
@@ -223,7 +201,6 @@ async def run_pipeline():
             os.getenv("KAFKA_TOPIC", "network-flows"),
             bootstrap_servers=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "127.0.0.1:9092"),
             group_id="phantomflow-ml-group",
-            value_deserializer=lambda x: json.loads(x.decode("utf-8")),
             auto_offset_reset="latest",
             enable_auto_commit=True,
         )
@@ -232,8 +209,9 @@ async def run_pipeline():
 
         async for message in consumer:
             try:
+                # Decoded here: an error inside the consumer would stop the pipeline
                 await _process_flow(
-                    message.value, db, cache, suppression_engine,
+                    json.loads(message.value), db, cache, suppression_engine,
                     active_response, ensemble
                 )
             except Exception as e:
@@ -267,6 +245,8 @@ async def _process_flow(
     Each detector failure is isolated and never crashes the consumer.
     """
     import uuid
+    # PostgreSQL rejects NUL, so one in an SNI or DNS name would keep the alert out of the database
+    flow_data = {k: v.replace("\x00", "") if isinstance(v, str) else v for k, v in flow_data.items()}
     flow_id = flow_data.get("uid", "unknown")
     try:
         uuid.UUID(str(flow_id))
@@ -313,8 +293,10 @@ async def _process_flow(
             import numpy as np
             extractor = FeatureExtractor(redis_client=cache.r)
 
-            pkt_iats   = flow_data.get("pkt_iats", [0.0] * 10)
-            pkt_sizes  = flow_data.get("pkt_sizes", [0] * 10)
+            pkt_iats   = flow_data.get("pkt_iats") or [0.0] * 10
+            pkt_sizes  = flow_data.get("pkt_sizes") or [0] * 10
+            n = min(len(pkt_iats), len(pkt_sizes))  # some sensors send one gap fewer than packets
+            pkt_iats, pkt_sizes = pkt_iats[:n], pkt_sizes[:n]
             flow_features = extractor.build_feature_vector(flow_data, pkt_iats, pkt_sizes)
 
             pkt_iats_arr  = np.array(pkt_iats, dtype=np.float32)
@@ -333,23 +315,11 @@ async def _process_flow(
                      sub_scores={k: float(v) if v is not None else 0.0
                                  for k, v in result.get("sub_scores", {}).items()})
 
-            # Record history for Stage 2
-            cache.record_flow_history(src_ip, {
-                "duration_s":  float(flow_features.duration_s),
-                "total_bytes": float(flow_features.total_bytes),
-                "orig_bytes":  float(flow_features.orig_bytes),
-                "orig_pkts":   float(flow_features.orig_pkts),
-                "resp_bytes":  float(flow_features.total_bytes - flow_features.orig_bytes),
-                "bytes_ratio": float(flow_features.bytes_ratio),
-                "timestamp":   float(time.time()),
-                "dst":         flow_features.dst,
-            })
-
             if result["threat_type"] != "clean" and result["confidence"] > 0.5:
                 ml_threat_type = result["threat_type"]
                 ml_alert_dict = {
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": result["threat_type"],
                     "severity":    result["alert_severity"],
                     "confidence":  result["confidence"],
@@ -377,6 +347,21 @@ async def _process_flow(
             log.error("Ensemble inference failed", exc=e)
             ensemble = None
 
+    # Kept even without the ensemble. The second key is for this destination only: other traffic
+    # of the same host must not hide a beacon. The time is when the flow started, not when it was read.
+    orig_bytes, resp_bytes = int(flow_data.get("orig_bytes") or bytes_out or 0), int(flow_data.get("resp_bytes") or 0)
+    for history_key in (src_ip, f"{src_ip}>{dst_ip}"):
+        cache.record_flow_history(history_key, {
+            "duration_s":  float(flow_data.get("duration_s") or 0),
+            "total_bytes": orig_bytes + resp_bytes,
+            "orig_bytes":  orig_bytes,
+            "orig_pkts":   int(flow_data.get("orig_pkts") or 0),
+            "resp_bytes":  resp_bytes,
+            "bytes_ratio": orig_bytes / (resp_bytes + 1),
+            "timestamp":   float(flow_data.get("timestamp") or flow_data.get("ts") or time.time()),
+            "dst":         dst_ip,
+        })
+
     # ── Step 2: Threshold Fallback ─────────────────────────────────────────────
     if ml_alert_dict is None:
         is_anomaly = baseline.is_anomalous(src_ip, bytes_out)
@@ -384,7 +369,7 @@ async def _process_flow(
             ml_threat_type = "exfiltration"
             ml_alert_dict = {
                 "flow_id":     flow_id,
-                "timestamp":   datetime.utcnow(),
+                "timestamp":   datetime.now(timezone.utc),
                 "threat_type": "exfiltration",
                 "severity":    "critical",
                 "confidence":  0.80,
@@ -406,7 +391,7 @@ async def _process_flow(
             if scan_result and scan_result.is_scan:
                 rule_alerts.append({
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": "port_scan",
                     "severity":    scan_result.severity,
                     "confidence":  scan_result.confidence,
@@ -433,7 +418,7 @@ async def _process_flow(
                 lateral_detected = True
                 rule_alerts.append({
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": "lateral_movement",
                     "severity":    lat_result.severity,
                     "confidence":  lat_result.confidence,
@@ -458,7 +443,7 @@ async def _process_flow(
             if brute_result and brute_result.is_brute:
                 rule_alerts.append({
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": "brute_force",
                     "severity":    brute_result.severity,
                     "confidence":  brute_result.confidence,
@@ -487,7 +472,7 @@ async def _process_flow(
             if ransom_result and ransom_result.is_ransomware:
                 rule_alerts.append({
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": "ransomware",
                     "severity":    ransom_result.severity,
                     "confidence":  ransom_result.confidence,
@@ -511,7 +496,7 @@ async def _process_flow(
             if finger_result and finger_result.is_threat:
                 rule_alerts.append({
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": "c2_beacon",
                     "severity":    finger_result.severity,
                     "confidence":  finger_result.confidence,
@@ -538,7 +523,7 @@ async def _process_flow(
             if cert_result and cert_result.is_threat:
                 rule_alerts.append({
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": "c2_beacon",
                     "severity":    cert_result.severity,
                     "confidence":  cert_result.confidence,
@@ -560,7 +545,7 @@ async def _process_flow(
     # 3g: Jitter C2 Beaconing
     if jitter_c2_detector is not None:
         try:
-            flow_history = cache.get_flow_history(src_ip)
+            flow_history = cache.get_flow_history(f"{src_ip}>{dst_ip}")
             if flow_history and len(flow_history) >= 2:
                 sorted_history = sorted(flow_history, key=lambda x: x.get("timestamp", 0.0))
                 intervals = [sorted_history[i]["timestamp"] - sorted_history[i-1]["timestamp"] for i in range(1, len(sorted_history))]
@@ -570,7 +555,7 @@ async def _process_flow(
                 if jitter_result and jitter_result.is_beacon:
                     rule_alerts.append({
                         "flow_id":     flow_id,
-                        "timestamp":   datetime.utcnow(),
+                        "timestamp":   datetime.now(timezone.utc),
                         "threat_type": "c2_beacon",
                         "severity":    jitter_result.severity,
                         "confidence":  jitter_result.confidence,
@@ -595,7 +580,7 @@ async def _process_flow(
             if doh_result and doh_result.is_threat:
                 rule_alerts.append({
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": "dns_tunnel",
                     "severity":    doh_result.severity,
                     "confidence":  doh_result.confidence,
@@ -619,7 +604,7 @@ async def _process_flow(
             if entropy_result and entropy_result.is_threat:
                 rule_alerts.append({
                     "flow_id":     flow_id,
-                    "timestamp":   datetime.utcnow(),
+                    "timestamp":   datetime.now(timezone.utc),
                     "threat_type": "exfiltration",
                     "severity":    entropy_result.severity,
                     "confidence":  entropy_result.confidence,
@@ -657,11 +642,6 @@ async def _process_flow(
             alert_dict["analyst_status"] = "suppressed"
             alert_dict["analyst_notes"] = f"Auto-suppressed by rule: {suppressed['name']}"
             is_suppressed = True
-
-        # Threat Intel enrichment (skip if suppressed)
-        if not is_suppressed:
-            ti_context = await check_threat_intel(dst_ip)
-            alert_dict["explanation"] = str(alert_dict.get("explanation", "")) + f" | TI: {ti_context}"
 
         # Persist to DB
         try:

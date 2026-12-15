@@ -119,7 +119,7 @@ class ExfilDetector:
         
         # Stage 1: Anomaly score (-1=anomaly, +1=normal)
         iso_score = self.iso_forest.decision_function(X)[0]
-        iso_pred = self.iso_forest.predict(X)[0]
+        iso_pred = -1 if iso_score < 0 else 1  # what predict() does, without scoring again
         # Normalize to [0, 1] (higher = more anomalous)
         anomaly_score = max(0.0, min(1.0, (-iso_score + 0.5) / 1.0))
         
@@ -139,8 +139,9 @@ class ExfilDetector:
             result["prediction"] = "anomaly"
             result["exfil_probability"] = float(anomaly_score)
         
-        # Heuristic: extreme byte ratio is a very strong signal
-        if features.get("bytes_ratio", 0) > 20:
+        # Heuristic: extreme byte ratio is a very strong signal, if there was a real upload.
+        # One unanswered 100-byte packet also has a ratio of 100.
+        if features.get("bytes_ratio", 0) > 20 and features.get("orig_bytes", 0) > 100_000:
             result["exfil_probability"] = max(result["exfil_probability"], 0.85)
             result["prediction"] = "exfil"
             result["trigger"] = "extreme_bytes_ratio"
