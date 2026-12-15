@@ -1,108 +1,22 @@
 @echo off
-setlocal enabledelayedexpansion
-title PhantomFlow - Security Operations Suite
-color 0A
-
-echo.
-echo  ============================================================
-echo        PHANTOMFLOW - ML Threat Detection Platform
-echo        Starting All Services...
-echo  ============================================================
-echo.
-
-:: Set working directory to the phantomflow folder (where this bat lives)
+rem Starts everything, including live capture on all interfaces.
+rem First follow docs/setup.md: install requirements.txt and fill in .env.
 cd /d "%~dp0"
-echo [*] Working directory: %cd%
-
-:: ────────────────────────────────────────────────────────────────
-:: STEP 1: Check Docker
-:: ────────────────────────────────────────────────────────────────
-echo.
-echo [1/5] Checking Docker status...
-docker ps >nul 2>&1
-if %errorlevel% equ 0 (
-    echo   [OK] Docker daemon is running.
-    goto docker_ready
+if not exist .env (
+    echo Copy .env.example to .env and fill it in first. See docs\setup.md.
+    pause
+    exit /b 1
 )
-
-echo   [..] Docker is not running. Attempting to launch Docker Desktop...
-start "" "C:\Program Files\Docker\Docker\Docker Desktop.exe" 2>nul
-
-echo   [..] Waiting for Docker daemon to initialize...
-set /a docker_wait=0
-:wait_docker
-timeout /t 3 /nobreak >nul
-docker ps >nul 2>&1
-if %errorlevel% equ 0 goto docker_ready
-set /a docker_wait+=3
-if %docker_wait% gtr 90 (
-    echo   [!!] Docker did not start within 90 seconds. Please start it manually.
-    goto fail
+docker compose --env-file .env -f docker/docker-compose.yml up -d
+if errorlevel 1 (
+    echo The services did not start. Is Docker running?
+    pause
+    exit /b 1
 )
-echo   [..] Still waiting... (%docker_wait%s elapsed)
-goto wait_docker
-
-:docker_ready
-echo   [OK] Docker daemon is online.
-
-:: ────────────────────────────────────────────────────────────────
-:: STEP 2: Start Infrastructure Containers
-:: ────────────────────────────────────────────────────────────────
 echo.
-echo [2/5] Starting infrastructure containers (PostgreSQL, Redis, Kafka, Prometheus, Grafana)...
-docker compose -f docker/docker-compose.yml up -d
-if %errorlevel% neq 0 (
-    echo   [!!] Docker Compose failed. Check docker/docker-compose.yml for errors.
-    goto fail
-)
-echo   [OK] All containers started.
-
-:: Wait for PostgreSQL and Redis to be ready
-echo   [..] Waiting 8 seconds for databases to initialize...
-timeout /t 8 /nobreak >nul
-
-:: ────────────────────────────────────────────────────────────────
-:: STEP 3: Initialize Database Schema
-:: ────────────────────────────────────────────────────────────────
+echo Starting the API, the pipeline and live packet capture.
+echo Dashboard: http://127.0.0.1:8000/dashboard/index.html
+echo Press Ctrl+C to stop.
 echo.
-echo [3/5] Initializing database schema...
-call python scratch/init_db.py
-echo   [OK] Database schema step completed (errorlevel: %errorlevel%).
-
-:: ────────────────────────────────────────────────────────────────
-:: STEP 4: Clean Slate (Reset Counters)
-:: ────────────────────────────────────────────────────────────────
-echo.
-echo [4/5] Resetting databases to clean slate...
-call python "%~dp0..\clear_db.py"
-echo   [OK] Database reset step completed.
-
-:: ────────────────────────────────────────────────────────────────
-:: STEP 5: Launch PhantomFlow Services
-:: ────────────────────────────────────────────────────────────────
-echo.
-echo [5/5] Launching PhantomFlow services (API + Orchestrator + Sniffer)...
-echo.
-echo  ============================================================
-echo   Dashboard URL:   http://localhost:8000/dashboard/index.html
-echo   API Docs:        http://localhost:8000/docs
-echo   User Guide:      http://localhost:8000/dashboard/guide.html
-echo  ============================================================
-echo.
-echo   Press Ctrl+C to stop all services.
-echo.
-
-call python start_all.py
-goto end
-
-:fail
-echo.
-echo  ============================================================
-echo   [!!] PhantomFlow failed to start. See errors above.
-echo  ============================================================
-
-:end
-echo.
-echo [*] PhantomFlow has stopped.
-echo.
+python start_all.py
 pause

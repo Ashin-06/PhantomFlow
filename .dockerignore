@@ -1,0 +1,13 @@
+# The images copy the whole folder: keep secrets and local files out
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+.git
+.venv
+venv
+**/__pycache__
+graphify-out
+*.pcap
+*.db
