@@ -119,7 +119,13 @@ async def reset_database(request: Request):
     if db and db.pool:
         try:
             async with db.pool.acquire() as conn:
+                # The audit rows are the only way to undo a live block from here
+                if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM response_audit "
+                                       "WHERE status = 'executed' AND expires_at > NOW())"):
+                    raise HTTPException(status_code=409, detail="Undo the active blocks before a reset")
                 await conn.execute("TRUNCATE TABLE response_audit, analyst_reviews, alerts, flows CASCADE;")
+        except HTTPException:
+            raise
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Database truncation failed: {e}")
             

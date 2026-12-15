@@ -6,7 +6,7 @@ from datetime import datetime
 
 from pipeline.redis_cache import FlowStateCache
 from pipeline.db_layer import Database
-from pipeline.active_response import ActiveResponseEngine
+from pipeline.active_response import ActiveResponseEngine, suspect_address
 from pipeline.siem_exporter import SIEMExporter
 from pipeline.baseline import BaselineLearner
 from pipeline.suppression import SuppressionEngine
@@ -721,9 +721,7 @@ async def _process_flow(
             await active_response.queue_action(
                 alert_id=alert_id,
                 action="block_ip",
-                target=dst_ip,
-                confidence=alert_dict["confidence"],
-                auto_block=False,
+                target=suspect_address(alert_dict["threat_type"], src_ip, dst_ip),
             )
         except Exception as e:
             log.error("Active response queue_action failed", exc=e)

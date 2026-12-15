@@ -1085,6 +1085,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 </div>
 
 <script>
+// For a value inside an inline handler: the browser undoes the HTML escaping before it runs the script,
+// so the value must also be a JavaScript string literal.
+function jsArg(v) { return esc(JSON.stringify(String(v ?? ''))); }
 function esc(v) { return String(v ?? '').replace(/[&<>"']/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c])); }
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 localStorage.removeItem('phantom_token');
@@ -1437,7 +1440,7 @@ function updateCharts() {
   document.getElementById('dist-bars').innerHTML = order.map(k => {
     const pct = Math.round((tc[k]||0)/total*100);
     const isFiltered = activeThreatFilter === k;
-    return `<div class="bar-row clickable${esc(isFiltered?' active-filter':'')}" onclick="toggleThreatFilter('${esc(k)}')" style="${esc(isFiltered?'background:rgba(255,255,255,0.05);':'')}">
+    return `<div class="bar-row clickable${esc(isFiltered?' active-filter':'')}" onclick="toggleThreatFilter(${jsArg(k)})" style="${esc(isFiltered?'background:rgba(255,255,255,0.05);':'')}">
       <div class="bar-name" style="${esc(isFiltered?'color:var(--teal);font-weight:bold;':'')}">${esc(THREAT_LABELS[k]||k)}</div>
       <div class="bar-bg"><div class="bar-fill" style="width:${esc(pct)}%;background:${esc(THREAT_COLORS[k])}"></div></div>
       <div class="bar-cnt">${esc(tc[k]||0)}</div>
@@ -1559,13 +1562,13 @@ function buildAlertItemHTML(a) {
   const isSelected = a.alert_id === selectedAlertId;
 
   const ttps = Array.isArray(a.mitre_ttps) ? a.mitre_ttps : (a.mitre_ttps||'').split(',').filter(Boolean);
-  const ttpsHTML = ttps.map(t => `<span class="mitre-badge" style="padding:1px 4px;font-size:8px;margin-right:4px;display:inline-block;" onclick="event.stopPropagation(); showMitreDetail('${esc(t)}')" title="Click: ${esc(MITRE_DB[t]||t)}">${esc(t)}</span>`).join('');
+  const ttpsHTML = ttps.map(t => `<span class="mitre-badge" style="padding:1px 4px;font-size:8px;margin-right:4px;display:inline-block;" onclick="event.stopPropagation(); showMitreDetail(${jsArg(t)})" title="Click: ${esc(MITRE_DB[t]||t)}">${esc(t)}</span>`).join('');
 
   return `<div class="alert-item sev-${esc(sev)}${esc(isSelected?' selected':'')}" data-id="${esc(a.alert_id)}" id="ali-${esc(a.alert_id)}">
     <div class="alert-dot"></div>
     <div style="flex:1; min-width:0;">
       <div class="alert-type" style="color:${esc(col)}">${esc(label)}</div>
-      <div class="alert-src"><span class="ip-link" onclick="focusHostInMap('${esc(a.src)}')">${esc(a.src||'?')}</span> → <span class="ip-link" onclick="focusHostInMap('${esc(a.dst)}')">${esc(a.dst||'?')}</span>:${esc(a.dport||0)}</div>
+      <div class="alert-src"><span class="ip-link" onclick="focusHostInMap(${jsArg(a.src)})">${esc(a.src||'?')}</span> → <span class="ip-link" onclick="focusHostInMap(${jsArg(a.dst)})">${esc(a.dst||'?')}</span>:${esc(a.dport||0)}</div>
       ${a.sni?`<div class="alert-sni">${esc(a.sni)}</div>`:''}
       ${ttpsHTML ? `<div class="alert-mitre" style="margin-top:4px;margin-bottom:2px;display:flex;flex-wrap:wrap;gap:2px;">${ttpsHTML}</div>` : ''}
       <div class="alert-triage">
@@ -1636,8 +1639,8 @@ function showDetail(a) {
     </div>
     <div class="detail-section">
       <div class="detail-section-title">Connection</div>
-      <div class="detail-row"><span class="detail-key">source</span><span class="detail-val accent"><span class="ip-link" onclick="focusHostInMap('${esc(a.src)}')">${esc(a.src||'?')}</span></span></div>
-      <div class="detail-row"><span class="detail-key">destination</span><span class="detail-val accent"><span class="ip-link" onclick="focusHostInMap('${esc(a.dst)}')">${esc(a.dst||'?')}</span>:${esc(a.dport||0)}</span></div>
+      <div class="detail-row"><span class="detail-key">source</span><span class="detail-val accent"><span class="ip-link" onclick="focusHostInMap(${jsArg(a.src)})">${esc(a.src||'?')}</span></span></div>
+      <div class="detail-row"><span class="detail-key">destination</span><span class="detail-val accent"><span class="ip-link" onclick="focusHostInMap(${jsArg(a.dst)})">${esc(a.dst||'?')}</span>:${esc(a.dport||0)}</span></div>
       ${a.sni?`<div class="detail-row"><span class="detail-key">sni</span><span class="detail-val">${esc(a.sni)}</span></div>`:''}
     </div>
     ${subRows ? `<div class="detail-section"><div class="detail-section-title">Detector Sub-Scores</div>${subRows}</div>` : ''}
@@ -1649,17 +1652,17 @@ function showDetail(a) {
     <div class="detail-section">
       <div class="detail-section-title">MITRE ATT&CK TTPs</div>
       <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
-        ${ttps.map(t => `<div class="mitre-badge" onclick="showMitreDetail('${esc(t)}')" title="Click: ${esc(MITRE_DB[t]||t)}">${esc(t)}</div>`).join('')}
+        ${ttps.map(t => `<div class="mitre-badge" onclick="showMitreDetail(${jsArg(t)})" title="Click: ${esc(MITRE_DB[t]||t)}">${esc(t)}</div>`).join('')}
       </div>
     </div>
     <div class="detail-section">
       <div class="detail-section-title">Analyst Actions</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="triage-btn tp" style="padding:6px 12px;font-size:10px" onclick="triageAlert('${esc(a.alert_id)}','true_positive')">✓ True Positive</button>
-        <button class="triage-btn fp" style="padding:6px 12px;font-size:10px" onclick="triageAlert('${esc(a.alert_id)}','false_positive')">✗ False Positive</button>
-        <button class="triage-btn block" style="padding:6px 12px;font-size:10px" onclick="respondAlert('${esc(a.alert_id)}','block_ip')">🔒 Block IP</button>
-        <button class="triage-btn" style="padding:6px 12px;font-size:10px;background:var(--purple3);color:var(--purple);border:1px solid rgba(176,107,255,.3)" onclick="respondAlert('${esc(a.alert_id)}','sinkhole_domain')">🌀 Sinkhole Domain</button>
-        <button class="triage-btn" style="padding:6px 12px;font-size:10px;background:var(--teal3);color:var(--teal);border:1px solid rgba(0,212,170,.3)" onclick="prefillSuppressionFromAlert('${esc(a.alert_id)}')">🛡️ Create Suppression Rule</button>
+        <button class="triage-btn tp" style="padding:6px 12px;font-size:10px" onclick="triageAlert(${jsArg(a.alert_id)},'true_positive')">✓ True Positive</button>
+        <button class="triage-btn fp" style="padding:6px 12px;font-size:10px" onclick="triageAlert(${jsArg(a.alert_id)},'false_positive')">✗ False Positive</button>
+        <button class="triage-btn block" style="padding:6px 12px;font-size:10px" onclick="respondAlert(${jsArg(a.alert_id)},'block_ip')">🔒 Block IP</button>
+        <button class="triage-btn" style="padding:6px 12px;font-size:10px;background:var(--purple3);color:var(--purple);border:1px solid rgba(176,107,255,.3)" onclick="respondAlert(${jsArg(a.alert_id)},'sinkhole_domain')">🌀 Sinkhole Domain</button>
+        <button class="triage-btn" style="padding:6px 12px;font-size:10px;background:var(--teal3);color:var(--teal);border:1px solid rgba(0,212,170,.3)" onclick="prefillSuppressionFromAlert(${jsArg(a.alert_id)})">🛡️ Create Suppression Rule</button>
       </div>
     </div>
   `;
@@ -1694,17 +1697,20 @@ async function triageAlert(alertId, verdict) {
   } catch(e) { showToast('Triage error: ' + e.message, 'error'); }
 }
 
+async function errorText(res) {
+  const body = await res.json().catch(() => ({}));
+  return typeof body.detail === 'string' ? body.detail : 'error ' + res.status;
+}
+
 async function respondAlert(alertId, action) {
-  const alert = liveAlerts.find(a => a.alert_id === alertId) || (typeof huntAlerts !== 'undefined' && Array.isArray(huntAlerts) ? huntAlerts.find(a => a.alert_id === alertId) : null);
-  const target = alert?.dst || '0.0.0.0';
   try {
     const res = await fetch(`/api/response/${alertId}`, {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({action, target, auto_execute:false})
+      body: JSON.stringify({action})  // the server picks the target from the alert
     });
     if(res.ok) {
       const data = await res.json();
-      showToast(`🔒 ${action} queued for ${target}`, 'success');
+      showToast(`🔒 ${action} queued for ${data.target}`, 'success');
       
       // Locally remove from live alerts to make it instantaneous
       liveAlerts = liveAlerts.filter(a => a.alert_id !== alertId);
@@ -1721,7 +1727,7 @@ async function respondAlert(alertId, action) {
       
       refreshSOC();
       loadResponseQueue();
-    } else showToast('Response failed: ' + res.status, 'error');
+    } else showToast('Response failed: ' + await errorText(res), 'error');
   } catch(e) { showToast('Response error: ' + e.message, 'error'); }
 }
 
@@ -1760,7 +1766,7 @@ function buildMitre() {
   const mitreGrid = document.getElementById('mitre-grid');
   if (!mitreGrid) return;
   mitreGrid.innerHTML = Object.entries(MITRE_DB).map(([id,name]) =>
-    `<div class="mitre-badge" onclick="showMitreDetail('${esc(id)}')" title="Click for details: ${esc(name)}">${esc(id)}<br><span style="color:var(--text3);font-size:8px">${esc(name.split(':')[name.split(':').length-1].trim())}</span></div>`
+    `<div class="mitre-badge" onclick="showMitreDetail(${jsArg(id)})" title="Click for details: ${esc(name)}">${esc(id)}<br><span style="color:var(--text3);font-size:8px">${esc(name.split(':')[name.split(':').length-1].trim())}</span></div>`
   ).join('');
 }
 
@@ -1850,23 +1856,23 @@ function huntRenderTable(alerts) {
     const conf = Math.round((a.confidence||0)*100);
     const sev = (a.alert_severity||a.severity||'medium').toLowerCase();
     const ttpsList = Array.isArray(a.mitre_ttps) ? a.mitre_ttps : (a.mitre_ttps||'').split(',').filter(Boolean);
-    const ttpsHTML = ttpsList.map(t => `<span class="mitre-badge" style="padding:2px 4px;font-size:9px" onclick="showMitreDetail('${esc(t.trim())}')" title="Click: ${esc(MITRE_DB[t.trim()]||t.trim())}">${esc(t.trim())}</span>`).join(' ');
+    const ttpsHTML = ttpsList.map(t => `<span class="mitre-badge" style="padding:2px 4px;font-size:9px" onclick="showMitreDetail(${jsArg(t.trim())})" title="Click: ${esc(MITRE_DB[t.trim()]||t.trim())}">${esc(t.trim())}</span>`).join(' ');
     const ts = a.timestamp ? new Date(a.timestamp*1000).toLocaleTimeString('en-GB') : '--';
     return `<tr>
       <td style="color:var(--text3)">${esc(ts)}</td>
       <td style="color:${esc(col)};font-weight:600">${esc(THREAT_LABELS[type]||type)}</td>
       <td><span class="badge ${esc(sev==='critical'?'badge-red':sev==='high'?'badge-amber':'badge-blue')}">${esc(sev.toUpperCase())}</span></td>
       <td style="color:${esc(conf>90?'var(--red)':conf>70?'var(--amber)':'var(--blue)')};font-weight:600">${esc(conf)}%</td>
-      <td><span class="ip-link" onclick="focusHostInMap('${esc(a.src)}')">${esc(a.src||'?')}</span></td>
-      <td><span class="ip-link" onclick="focusHostInMap('${esc(a.dst)}')">${esc(a.dst||'?')}</span>:${esc(a.dport||0)}</td>
+      <td><span class="ip-link" onclick="focusHostInMap(${jsArg(a.src)})">${esc(a.src||'?')}</span></td>
+      <td><span class="ip-link" onclick="focusHostInMap(${jsArg(a.dst)})">${esc(a.dst||'?')}</span>:${esc(a.dport||0)}</td>
       <td style="color:var(--text3);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.sni||'—')}</td>
       <td><div style="display:flex;flex-wrap:wrap;gap:2px">${ttpsHTML || '—'}</div></td>
       <td>
         ${a.analyst_status === 'confirmed_tp' ? '<span class="badge badge-green" style="padding:4px 8px;">✓ TP</span>' : 
           a.analyst_status === 'false_positive' ? '<span class="badge badge-red" style="padding:4px 8px;">✗ FP</span>' : 
           a.analyst_status === 'suppressed' ? '<span class="badge badge-gray" style="padding:4px 8px;">🛡️ Suppressed</span>' : 
-          `<button class="triage-btn tp" onclick="triageAlert('${esc(a.alert_id)}','true_positive')">TP</button>
-           <button class="triage-btn fp" onclick="triageAlert('${esc(a.alert_id)}','false_positive')">FP</button>`}
+          `<button class="triage-btn tp" onclick="triageAlert(${jsArg(a.alert_id)},'true_positive')">TP</button>
+           <button class="triage-btn fp" onclick="triageAlert(${jsArg(a.alert_id)},'false_positive')">FP</button>`}
       </td>
     </tr>`;
   }).join('');
@@ -2601,12 +2607,13 @@ async function loadResponseQueue() {
         const created = r.created_at ? new Date(r.created_at).toLocaleTimeString('en-GB') : '--';
         return `<div class="response-item">
           <span class="badge" style="background:${esc(statusCol)}22;color:${esc(statusCol)};border:1px solid ${esc(statusCol)}44">${esc(r.status.toUpperCase())}</span>
-          <span style="font-family:var(--font-mono);font-size:10px;color:var(--text)"><span class="ip-link" onclick="focusHostInMap('${esc(r.target_ip)}')">${esc(r.target_ip||'?')}</span> <span style="color:var(--text3)">· ${esc(r.alert_id?.slice(0,8))}...</span></span>
+          <span style="font-family:var(--font-mono);font-size:10px;color:var(--text)"><span class="ip-link" onclick="focusHostInMap(${jsArg(r.target_ip)})">${esc(r.target_ip||'?')}</span> <span style="color:var(--text3)">· ${esc(r.alert_id?.slice(0,8))}...</span></span>
           <span style="color:var(--text2)">${esc(r.action?.replace('_',' '))}</span>
           <span style="color:var(--text3)">${esc(created)}</span>
           ${r.status==='pending'
-            ? `<span><button class="approve-btn" onclick="approveAction('${esc(r.audit_id)}')">✓ Approve</button><button class="reject-btn" onclick="showToast('Rejected','error')">✗</button></span>`
-            : `<span style="color:var(--text4);font-size:9px">${esc(r.approved_by||'—')}</span>`}
+            ? `<span><button class="approve-btn" onclick="approveAction(${jsArg(r.audit_id)})">✓ Approve</button><button class="reject-btn" title="Reject" onclick="revokeAction(${jsArg(r.audit_id)})">✗</button></span>`
+            : `<span style="color:var(--text4);font-size:9px" title="${esc(r.error_detail||'')}">${esc(r.revoked_by||r.approved_by||'—')}${r.status==='executed'
+                ? ` <button class="reject-btn" onclick="revokeAction(${jsArg(r.audit_id)})">Undo</button>` : ''}</span>`}
         </div>`;
       }).join('');
     }
@@ -2622,8 +2629,18 @@ async function loadResponseQueue() {
 async function approveAction(auditId) {
   try {
     const res = await fetch(`/api/response/queue/${auditId}/approve`, {method:'PATCH'});
-    if(res.ok) { showToast('✓ Action approved and executed','success'); loadResponseQueue(); }
-    else showToast('Approve failed: '+res.status,'error');
+    if(res.ok) showToast('✓ Action approved and executed','success');
+    else showToast('Not executed: '+await errorText(res),'error');
+    loadResponseQueue();
+  } catch(e) { showToast('Error: '+e.message,'error'); }
+}
+
+async function revokeAction(auditId) {
+  try {
+    const res = await fetch(`/api/response/queue/${auditId}/revoke`, {method:'PATCH'});
+    if(res.ok) showToast((await res.json()).result === 'unblocked' ? '✓ Block removed' : '✓ Action rejected','success');
+    else showToast('Failed: '+await errorText(res),'error');
+    loadResponseQueue();
   } catch(e) { showToast('Error: '+e.message,'error'); }
 }
 
@@ -3034,8 +3051,8 @@ async function loadSuppressionRules() {
           <span style="color:var(--text2)">${esc(r.justification || '—')}</span>
           <span style="color:var(--text3)">${esc(r.created_by || 'system')}</span>
           <span>
-            <button class="triage-btn ${esc(toggleClass)}" style="padding:2px 6px" onclick="toggleSuppressionRule('${esc(r.rule_id)}')">${esc(toggleLabel)}</button>
-            <button class="triage-btn fp" style="padding:2px 6px" onclick="deleteSuppressionRule('${esc(r.rule_id)}')">Delete</button>
+            <button class="triage-btn ${esc(toggleClass)}" style="padding:2px 6px" onclick="toggleSuppressionRule(${jsArg(r.rule_id)})">${esc(toggleLabel)}</button>
+            <button class="triage-btn fp" style="padding:2px 6px" onclick="deleteSuppressionRule(${jsArg(r.rule_id)})">Delete</button>
           </span>
         </div>`;
       }).join('');
@@ -3442,8 +3459,8 @@ function showMapThreatDetail(a) {
     </div>
     <div style="border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:10px;">
       <div class="detail-section-title">Connection</div>
-      <div class="detail-row"><span class="detail-key">source</span><span class="detail-val accent ip-link" onclick="focusHostInMap('${esc(a.src)}')">${esc(a.src||'?')}</span></div>
-      <div class="detail-row"><span class="detail-key">destination</span><span class="detail-val accent ip-link" onclick="focusHostInMap('${esc(a.dst)}')">${esc(a.dst||'?')}:${esc(a.dport||0)}</span></div>
+      <div class="detail-row"><span class="detail-key">source</span><span class="detail-val accent ip-link" onclick="focusHostInMap(${jsArg(a.src)})">${esc(a.src||'?')}</span></div>
+      <div class="detail-row"><span class="detail-key">destination</span><span class="detail-val accent ip-link" onclick="focusHostInMap(${jsArg(a.dst)})">${esc(a.dst||'?')}:${esc(a.dport||0)}</span></div>
       ${a.sni?`<div class="detail-row"><span class="detail-key">sni</span><span class="detail-val">${esc(a.sni)}</span></div>`:''}
     </div>
     <div style="border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:10px;">
@@ -3454,16 +3471,16 @@ function showMapThreatDetail(a) {
     <div style="border-bottom:1px solid var(--border);padding-bottom:10px;margin-bottom:10px;">
       <div class="detail-section-title">MITRE ATT&CK TTPs</div>
       <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
-        ${ttps.map(t => `<div class="mitre-badge" onclick="showMitreDetail('${esc(t)}')" title="Click: ${esc(MITRE_DB[t]||t)}">${esc(t)}</div>`).join('')}
+        ${ttps.map(t => `<div class="mitre-badge" onclick="showMitreDetail(${jsArg(t)})" title="Click: ${esc(MITRE_DB[t]||t)}">${esc(t)}</div>`).join('')}
       </div>
     </div>
     <div style="padding-bottom:10px;">
       <div class="detail-section-title">Analyst Actions</div>
       <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;">
-        <button class="triage-btn tp" style="padding:4px 8px;font-size:9px" onclick="triageAlert('${esc(a.alert_id)}','true_positive')">✓ TP</button>
-        <button class="triage-btn fp" style="padding:4px 8px;font-size:9px" onclick="triageAlert('${esc(a.alert_id)}','false_positive')">✗ FP</button>
-        <button class="triage-btn block" style="padding:4px 8px;font-size:9px" onclick="respondAlert('${esc(a.alert_id)}','block_ip')">🔒 Block</button>
-        <button class="triage-btn" style="padding:4px 8px;font-size:9px;background:var(--purple3);color:var(--purple);border:1px solid rgba(176,107,255,.3)" onclick="prefillSuppressionFromAlert('${esc(a.alert_id)}')">🛡️ Suppress</button>
+        <button class="triage-btn tp" style="padding:4px 8px;font-size:9px" onclick="triageAlert(${jsArg(a.alert_id)},'true_positive')">✓ TP</button>
+        <button class="triage-btn fp" style="padding:4px 8px;font-size:9px" onclick="triageAlert(${jsArg(a.alert_id)},'false_positive')">✗ FP</button>
+        <button class="triage-btn block" style="padding:4px 8px;font-size:9px" onclick="respondAlert(${jsArg(a.alert_id)},'block_ip')">🔒 Block</button>
+        <button class="triage-btn" style="padding:4px 8px;font-size:9px;background:var(--purple3);color:var(--purple);border:1px solid rgba(176,107,255,.3)" onclick="prefillSuppressionFromAlert(${jsArg(a.alert_id)})">🛡️ Suppress</button>
       </div>
     </div>
   `;
@@ -3493,7 +3510,7 @@ async function isolateHostFromMap(ip) {
     const res = await fetch(`/api/response/${esc(alert.alert_id)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'block_ip', target: ip, auto_execute: false })
+      body: JSON.stringify({ action: 'block_ip', target: ip })
     });
     if (res.ok) {
       showToast(`🔒 Isolation queued for host ${ip}`, 'success');
