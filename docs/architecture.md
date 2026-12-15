@@ -19,7 +19,7 @@ For every flow `pipeline/orchestrator.py`:
 2. runs the rules in `models/*_detector.py`: port scan, lateral movement, brute force, ransomware, TLS fingerprint, TLS certificate, beacon timing, DoH/DoT and payload entropy.
 3. checks the suppression rules, stores the flow and the alert, sends the alert to the dashboard and the SIEM, and queues a response action. Nothing is blocked without approval.
 
-Flows without an alert are counted, not stored. A message that cannot be read is logged and skipped. One process handles roughly 5 to 10 flows per second on a laptop; scoring one flow takes about 0.1 seconds.
+Flows without an alert are counted, not stored. A message that cannot be read is logged and skipped. One process handles roughly 10 flows per second on a laptop, so it suits small networks and captures.
 
 ## Storage
 
